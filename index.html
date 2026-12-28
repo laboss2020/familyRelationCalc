@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>亲属关系称呼计算器</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #222; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid #ddd; font-size: 14px; }
+  header h1 { font-size: 17px; }
+  header button { padding: 4px 12px; cursor: pointer; }
+  header .hint { color: #888; font-size: 12px; }
+  #viewport { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
+  #viewport.dragging { cursor: grabbing; }
+  #stage { position: absolute; left: 0; top: 0; }
+  #lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  #lines path { fill: none; stroke: #0f6fc0; stroke-width: 3; }
+
+  .node { position: absolute; min-width: 96px; height: 34px; line-height: 32px; padding: 0 12px; text-align: center; white-space: nowrap; background: #fff; border: 1px solid #222; font-size: 15px; cursor: default; user-select: none; }
+  .node::before { content: ""; position: absolute; inset: -16px; }
+  .node.me { border-width: 2px; }
+  .node.view { background: #ffd6d6; border: 2px solid #e00000; }
+  .node .alt { color: #e00000; font-weight: bold; }
+
+  .group { position: absolute; z-index: 10; display: flex; gap: 4px; }
+  .group.vertical { flex-direction: column; }
+  .group button { height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; cursor: pointer; border: 1px solid #888; border-radius: 12px; background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.2); }
+  .group button.male { background: #e3f0ff; border-color: #5b9bd5; }
+  .group button.female { background: #ffe8f1; border-color: #e08aaa; }
+  .group button.op { background: #fff8dc; border-color: #c9a227; }
+  .group button:hover:not(:disabled) { filter: brightness(.93); }
+  .group button:disabled { opacity: .45; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <h1>亲属关系称呼计算器</h1>
+  <span>我的性别：
+    <label><input type="radio" name="gender" value="M" checked> 男</label>
+    <label><input type="radio" name="gender" value="F"> 女</label>
+  </span>
+  <span>称呼习惯：
+    <label><input type="radio" name="region" value="south" checked> 南方</label>
+    <label><input type="radio" name="region" value="north"> 北方</label>
+  </span>
+  <button id="center">居中</button>
+  <button id="reset">重置</button>
+  <span class="hint">鼠标移到方框上添加亲属；同辈从左到右按年龄从大到小，同一称呼按此排行；拖动空白处可平移。</span>
+</header>
+<div id="viewport">
+  <div id="stage"><svg id="lines" width="1" height="1"></svg></div>
+</div>
+
+<script>
+"use strict";
+
+/* ========== 数据模型 ========== */
+// people: { id, g:'M'|'F', birth:出身家庭id, union:婚姻家庭id }
+// fams:   { id, h:丈夫id, w:妻子id, c:[子女id，按年龄从大到小] }
+// order:  全部人员id，靠前者年长；同辈血亲在图上从左到右按此排列
+let people, fams, order, nextId, meId, viewId;
+
+function newPerson(g) {
+  const p = { id: nextId++, g, birth: null, union: null };
+  people[p.id] = p;
+  order.push(p.id);
+  return p;
+}
+function newFamily() {
+  const f = { id: nextId++, h: null, w: null, c: [] };
+  fams[f.id] = f;
+  return f;
+}
+function birthFamily(p) {
+  if (!p.birth) {
+    const f = newFamily();
+    f.c.push(p.id);
+    p.birth = f.id;
+  }
+  return fams[p.birth];
+}
+function unionFamily(p) {
+  if (!p.union) {
+    const f = newFamily();
+    f[p.g === 'M' ? 'h' : 'w'] = p.id;
+    p.union = f.id;
+  }
+  return fams[p.union];
+}
+
+const KINDS = {
+  f: 'M', m: 'F', ob: 'M', os: 'F', yb: 'M', ys: 'F', s: 'M', d: 'F'
+};
+
+function addRelative(pid, kind) {
+  const p = people[pid];
+  const n = newPerson(kind === 'sp' ? (p.g === 'M' ? 'F' : 'M') : KINDS[kind]);
+  if (kind === 'f' || kind === 'm') {
+    const f = birthFamily(p);
+    f[kind === 'f' ? 'h' : 'w'] = n.id;
+    n.union = f.id;
+  } else if (kind === 's' || kind === 'd') {
+    const f = unionFamily(p);
+    const lastSibling = f.c[f.c.length - 1];
+    f.c.push(n.id);
+    n.birth = f.id;
+    if (lastSibling) {
+      placeInOrder(n.id, lastSibling, true);
+    } else {
+      // 默认长幼跟随父辈：排在第一个来自幼支的堂表亲之前
+      const paths = pathsFrom(n.id);
+      const junior = order.find(id => peerStep(paths[id].steps)?.[0] === 'y');
+      if (junior) placeInOrder(n.id, junior, false);
+    }
+  } else if (kind === 'sp') {
+    const f = unionFamily(p);
+    f[n.g === 'M' ? 'h' : 'w'] = n.id;
+    n.union = f.id;
+  } else {
+    // 兄姐插在本人之前，弟妹插在本人之后
+    const f = birthFamily(p);
+    f.c.push(n.id);
+    n.birth = f.id;
+    placeInOrder(n.id, pid, kind[0] === 'y');
+  }
+  sortChildren();
+}
+
+const older = (a, b) => order.indexOf(a) < order.indexOf(b);
+const byAge = (a, b) => order.indexOf(a) - order.indexOf(b);
+
+function placeInOrder(id, refId, after) {
+  order.splice(order.indexOf(id), 1);
+  order.splice(order.indexOf(refId) + (after ? 1 : 0), 0, id);
+}
+
+function sortChildren() {
+  Object.values(fams).forEach(f => f.c.sort(byAge));
+}
+
+// 本人及其同辈血亲（亲、堂、表兄弟姐妹），按年龄从大到小
+function peersOf(pid) {
+  const paths = pathsFrom(pid);
+  return order.filter(id => id === pid || (paths[id] && peerStep(paths[id].steps)));
+}
+
+function movePeer(pid, delta) {
+  const list = peersOf(pid);
+  const other = list[list.indexOf(pid) + delta];
+  if (!other) return;
+  placeInOrder(pid, other, delta > 0);
+  sortChildren();
+}
+
+function familyMembers(f) {
+  return [f.h, f.w, ...f.c].filter(Boolean);
+}
+
+function deletePerson(pid) {
+  if (pid === meId) return;
+  const backup = JSON.stringify({ people, fams, order });
+  const before = Object.keys(people).length;
+
+  for (const f of Object.values(fams)) {
+    if (f.h === pid) f.h = null;
+    if (f.w === pid) f.w = null;
+    f.c = f.c.filter(id => id !== pid);
+  }
+  delete people[pid];
+
+  // 删除与“我”断开连接的亲属
+  const seen = new Set([meId]);
+  const queue = [meId];
+  while (queue.length) {
+    const p = people[queue.shift()];
+    for (const fid of [p.birth, p.union]) {
+      if (!fid) continue;
+      for (const id of familyMembers(fams[fid])) {
+        if (!seen.has(id)) { seen.add(id); queue.push(id); }
+      }
+    }
+  }
+  for (const id of Object.keys(people)) {
+    if (!seen.has(Number(id))) delete people[id];
+  }
+  // 清理无效家庭
+  for (const f of Object.values(fams)) {
+    if (!people[f.h]) f.h = null;
+    if (!people[f.w]) f.w = null;
+    f.c = f.c.filter(id => people[id]);
+    if (familyMembers(f).length < 2) {
+      for (const id of familyMembers(f)) {
+        if (people[id].birth === f.id) people[id].birth = null;
+        if (people[id].union === f.id) people[id].union = null;
+      }
+      delete fams[f.id];
+    }
+  }
+
+  const removed = before - Object.keys(people).length;
+  if (removed > 1 && !confirm(`将同时删除与其相连的亲属，共 ${removed} 人，确定吗？`)) {
+    ({ people, fams, order } = JSON.parse(backup));
+    return;
+  }
+  order = order.filter(id => people[id]);
+  if (!people[viewId]) viewId = meId;
+}
+
+function setMyGender(g) {
+  const me = people[meId];
+  if (me.g === g) return;
+  me.g = g;
+  if (me.union) {
+    const f = fams[me.union];
+    const spouseId = f.h === meId ? f.w : f.h;
+    if (spouseId) people[spouseId].g = g === 'M' ? 'F' : 'M';
+    f.h = g === 'M' ? meId : spouseId;
+    f.w = g === 'F' ? meId : spouseId;
+  }
+}
+
+/* ========== 称呼计算 ========== */
+// 步骤编码：f父 m母 s子 d女 h夫 w妻 ob兄 yb弟 os姐 ys妹
+function neighbors(pid) {
+  const p = people[pid], out = [];
+  if (p.birth) {
+    const f = fams[p.birth];
+    if (f.h) out.push(['f', f.h]);
+    if (f.w) out.push(['m', f.w]);
+    const me = f.c.indexOf(pid);
+    f.c.forEach((id, i) => {
+      if (i === me) return;
+      out.push([(i < me ? 'o' : 'y') + (people[id].g === 'M' ? 'b' : 's'), id]);
+    });
+  }
+  if (p.union) {
+    const f = fams[p.union];
+    if (f.h && f.h !== pid) out.push(['h', f.h]);
+    if (f.w && f.w !== pid) out.push(['w', f.w]);
+    f.c.forEach(id => out.push([people[id].g === 'M' ? 's' : 'd', id]));
+  }
+  return out;
+}
+
+// 从 fromId 出发到每个人的最短关系路径
+function pathsFrom(fromId) {
+  const paths = { [fromId]: { steps: [], ids: [fromId] } };
+  const queue = [fromId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const [step, id] of neighbors(cur)) {
+      if (paths[id]) continue;
+      paths[id] = { steps: [...paths[cur].steps, step], ids: [...paths[cur].ids, id] };
+      queue.push(id);
+    }
+  }
+  return paths;
+}
+
+const isMaleStep = s => ['f', 's', 'h', 'ob', 'yb'].includes(s);
+const isSpouseStep = s => s === 'h' || s === 'w';
+const isSiblingStep = s => ['ob', 'yb', 'os', 'ys'].includes(s);
+
+// 路径为“上 k 层、兄弟姐妹、下 k 层”时返回中间的兄弟姐妹步骤，否则返回 null
+function peerStep(path) {
+  const k = (path.length - 1) / 2;
+  const ok = Number.isInteger(k) && isSiblingStep(path[k]) &&
+    path.slice(0, k).every(s => s === 'f' || s === 'm') &&
+    path.slice(k + 1).every(s => s === 's' || s === 'd');
+  return ok ? path[k] : null;
+}
+
+// 血亲称呼：若干层向上 + 可选的一步兄弟姐妹 + 若干层向下；ids 为路径经过的人
+function bloodName(path, ids) {
+  let i = 0;
+  const ups = [], downs = [];
+  while (path[i] === 'f' || path[i] === 'm') ups.push(path[i++]);
+  const sib = isSiblingStep(path[i]) ? path[i++] : null;
+  while (path[i] === 's' || path[i] === 'd') downs.push(path[i++]);
+  if (i !== path.length) return null;
+
+  const n = ups.length, m = downs.length;
+  const male = isMaleStep(path[path.length - 1]);
+  const pick = (a, b) => male ? a : b;
+
+  if (!sib) {
+    if (n && m) return null;
+    if (n === 1) return pick('爸爸', '妈妈');
+    if (n === 2) return ups[0] === 'f' ? pick('爷爷', '奶奶') : pick('外公', '外婆');
+    if (n > 2) {
+      const outer = ups.slice(0, -1).includes('m') ? '外' : '';
+      if (n === 3) return outer ? pick('太外公', '太外婆') : pick('太爷爷', '太奶奶');
+      const rank = n === 4 ? '高祖' : n === 5 ? '天祖' : `${n}代祖`;
+      return outer + rank + pick('父', '母');
+    }
+    if (m === 1) return pick('儿子', '女儿');
+    if (m === 2) return downs[0] === 's' ? pick('孙子', '孙女') : pick('外孙', '外孙女');
+    const outer = downs.slice(0, -1).includes('d') ? '外' : '';
+    const rank = m === 3 ? '曾' : m === 4 ? '玄' : `${m}代`;
+    return outer + rank + pick('孙', '孙女');
+  }
+
+  const elder = sib[0] === 'o';
+  const sibMale = sib[1] === 'b';
+
+  if (n === 0) {
+    if (m === 0) return { ob: '哥哥', yb: '弟弟', os: '姐姐', ys: '妹妹' }[sib];
+    if (m === 1) return sibMale ? pick('侄子', '侄女') : pick('外甥', '外甥女');
+    const base = sibMale ? '侄' : '外甥';
+    const outer = downs.slice(0, -1).includes('d') ? '外' : '';
+    const rank = m === 2 ? '' : m === 3 ? '曾' : m === 4 ? '玄' : `${m}代`;
+    return base + outer + rank + pick('孙', '孙女');
+  }
+
+  if (m === 0) {
+    if (n === 1) {
+      if (ups[0] === 'f') return sibMale ? (elder ? '伯父' : '叔叔') : (elder ? '姑妈' : '姑姑');
+      return sibMale ? '舅舅' : (elder ? '姨妈' : '小姨');
+    }
+    const side = (ups.slice(0, -1).includes('m') ? 'm' : 'f') + ups[n - 1];
+    const table = {
+      ff: sibMale ? (elder ? '伯爷爷' : '叔爷爷') : '姑奶奶',
+      fm: sibMale ? '舅爷爷' : '姨奶奶',
+      mf: sibMale ? (elder ? '伯外公' : '叔外公') : '姑外婆',
+      mm: sibMale ? '舅外公' : '姨外婆'
+    };
+    return '太'.repeat(n - 2) + table[side];
+  }
+
+  // 堂亲：父系男性一脉；其余为表亲。跨家庭的长幼按图上左右顺序
+  const target = ids[ids.length - 1];
+  const tang = ups.every(s => s === 'f') && sibMale && downs.slice(0, -1).every(s => s === 's');
+  const type = tang ? '堂' : '表';
+  if (n === m) {
+    const prefix = n === 1 ? '' : n === 2 ? '从' : '族';
+    const t = prefix + type;
+    return t + (older(target, ids[0]) ? pick('哥', '姐') : pick('弟', '妹'));
+  }
+  if (n === 1) {
+    const base = downs[0] === 's' ? '侄' : '外甥';
+    const rank = m === 2 ? '' : m === 3 ? '孙' : `${m - 1}代孙`;
+    return type + base + rank + pick('', '女');
+  }
+  if (n === 2 && m === 1) {
+    if (ups[0] === 'f') return type + (male ? (older(target, ids[1]) ? '伯' : '叔') : '姑');
+    return pick('表舅', '表姨');
+  }
+  return null;
+}
+
+const SPOUSE_OF = {
+  '哥哥': '嫂子', '弟弟': '弟媳', '姐姐': '姐夫', '妹妹': '妹夫', '儿子': '儿媳', '女儿': '女婿',
+  '伯父': '伯母', '叔叔': '婶婶', '姑妈': '姑父', '姑姑': '姑父', '舅舅': '舅妈', '姨妈': '姨父', '小姨': '小姨父',
+  '伯爷爷': '伯奶奶', '叔爷爷': '叔奶奶', '姑奶奶': '姑爷爷', '舅爷爷': '舅奶奶', '姨奶奶': '姨爷爷',
+  '伯外公': '伯外婆', '叔外公': '叔外婆', '姑外婆': '姑外公', '舅外公': '舅外婆', '姨外婆': '姨外公',
+  '堂伯': '堂伯母', '堂叔': '堂婶', '表伯': '表伯母', '表叔': '表婶', '堂姑': '堂姑父', '表姑': '表姑父', '表舅': '表舅妈', '表姨': '表姨父',
+  '堂哥': '堂嫂', '堂弟': '堂弟媳', '堂姐': '堂姐夫', '堂妹': '堂妹夫',
+  '表哥': '表嫂', '表弟': '表弟媳', '表姐': '表姐夫', '表妹': '表妹夫'
+};
+
+// 血亲的配偶
+function spouseOfRelative(path, tail, ids) {
+  const name = bloodName(path, ids);
+  if (!name) return null;
+  const prefix = name.match(/^(太+|从|族)?/)[0];
+  const base = SPOUSE_OF[name.slice(prefix.length)];
+  if (base) return prefix + base;
+  if (/侄|甥|孙/.test(name)) return tail === 'w' ? name.replace(/子$/, '') + '媳妇' : name + '婿';
+  return null;
+}
+
+// 配偶的血亲（lead 为 'w' 表示妻子一方，'h' 表示丈夫一方）
+function spouseSideName(lead, path) {
+  const wife = lead === 'w';
+  const [a, b] = path;
+  const male = isMaleStep(path[path.length - 1]);
+  if (path.length === 1) {
+    const table = {
+      f: ['岳父', '公公'], m: ['岳母', '婆婆'],
+      ob: ['大舅子', '大伯子'], yb: ['小舅子', '小叔子'],
+      os: ['大姨子', '大姑子'], ys: ['小姨子', '小姑子']
+    };
+    return table[a] ? table[a][wife ? 0 : 1] : null;
+  }
+  if (path.length !== 2) return null;
+  if ((a === 'f' || a === 'm') && (b === 'f' || b === 'm')) {
+    const outer = a === 'm' ? '外' : '';
+    return wife ? '岳' + outer + '祖' + (male ? '父' : '母') : outer + '祖' + (male ? '公公' : '婆婆');
+  }
+  if (isSiblingStep(a) && (b === 's' || b === 'd')) {
+    const brother = a[1] === 'b';
+    const base = brother ? (wife ? '内侄' : '侄') : (wife ? '姨甥' : '外甥');
+    if (male) return base === '内侄' || base === '侄' ? base + (wife ? '' : '子') : base;
+    return base + '女';
+  }
+  return null;
+}
+
+// 配偶的兄弟姐妹的配偶
+function spousePairName(lead, path) {
+  if (path.length !== 1 || !isSiblingStep(path[0])) return null;
+  const table = lead === 'w'
+    ? { ob: '舅嫂', yb: '舅弟媳', os: '连襟', ys: '连襟' }
+    : { ob: '妯娌（嫂子）', yb: '妯娌（弟妹）', os: '大姑夫', ys: '小姑夫' };
+  return table[path[0]];
+}
+
+// 不带排行的称呼。base 是血亲本人的称呼（为空表示不参与排行），anchor 是该血亲
+function titleOf(path, ids) {
+  const len = path.length;
+  if (len === 1 && isSpouseStep(path[0])) return { name: path[0] === 'h' ? '丈夫' : '妻子' };
+  if (len === 3 && (path[0] === 's' || path[0] === 'd') && isSpouseStep(path[1])) {
+    if (path[2] === 'f') return { name: '亲家公' };
+    if (path[2] === 'm') return { name: '亲家母' };
+  }
+  const lead = isSpouseStep(path[0]) ? path[0] : null;
+  const tail = len > 1 && isSpouseStep(path[len - 1]) ? path[len - 1] : null;
+  const core = path.slice(lead ? 1 : 0, tail ? -1 : len);
+  if (!core.length || core.some(isSpouseStep)) return null;
+
+  const coreIds = ids.slice(lead ? 1 : 0, tail ? len : len + 1);
+  const base = lead ? spouseSideName(lead, core) : bloodName(core, coreIds);
+  const name = !tail ? base
+    : lead ? spousePairName(lead, core) : spouseOfRelative(core, tail, coreIds);
+  if (!name) return null;
+  // 直系长辈不参与排行
+  const ranked = core.some(s => s !== 'f' && s !== 'm');
+  return { name, base: ranked ? base : null, anchor: coreIds[coreIds.length - 1], tail };
+}
+
+const RANKS = ['大', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+// 南北方说法：只列出与通用称呼不同的部分
+const REGIONAL = {
+  south: {
+    '太爷爷': '太公', '太奶奶': '太婆', '太外公': '外太公', '太外婆': '外太婆',
+    '姑父': '姑丈', '姨父': '姨丈', '小姨父': '姨丈', '堂姑父': '堂姑丈', '表姑父': '表姑丈', '表姨父': '表姨丈',
+    '伯爷爷': '伯公', '叔爷爷': '叔公', '姑奶奶': '姑婆', '舅爷爷': '舅公', '姨奶奶': '姨婆',
+    '伯奶奶': '伯婆', '叔奶奶': '叔婆', '姑爷爷': '姑丈公', '舅奶奶': '舅婆', '姨爷爷': '姨丈公',
+    '伯外公': '外伯公', '叔外公': '外叔公', '姑外婆': '外姑婆', '舅外公': '外舅公', '姨外婆': '外姨婆',
+    '伯外婆': '外伯婆', '叔外婆': '外叔婆', '姑外公': '外姑丈公', '舅外婆': '外舅婆', '姨外公': '外姨丈公'
+  },
+  north: {
+    '外公': '姥爷', '外婆': '姥姥', '太外公': '太姥爷', '太外婆': '太姥姥',
+    '伯父': '大爷', '伯母': '大娘', '婶婶': '婶子',
+    '伯爷爷': '大爷爷', '伯奶奶': '大奶奶', '舅爷爷': '舅爷',
+    '伯外公': '大姥爷', '叔外公': '叔姥爷', '姑外婆': '姑姥姥', '舅外公': '舅姥爷', '姨外婆': '姨姥姥',
+    '伯外婆': '大姥姥', '叔外婆': '叔姥姥', '姑外公': '姑姥爷', '舅外婆': '舅姥姥', '姨外公': '姨姥爷'
+  }
+};
+let region = 'south';
+
+function localName(name) {
+  if (REGIONAL[region][name]) return REGIONAL[region][name];
+  return name.startsWith('太') ? '太' + localName(name.slice(1)) : name;
+}
+
+// 加排行时使用的简称，如 二哥哥 → 二哥
+const SHORT = {
+  '哥哥': '哥', '弟弟': '弟', '姐姐': '姐', '妹妹': '妹', '嫂子': '嫂', '婶子': '婶',
+  '伯父': '伯', '叔叔': '叔', '婶婶': '婶', '姑妈': '姑', '姑姑': '姑', '舅舅': '舅', '姨妈': '姨', '小姨': '姨', '小姨父': '姨父',
+  '大舅子': '舅哥', '小舅子': '舅弟', '大姨子': '姨姐', '小姨子': '姨妹',
+  '大伯子': '伯哥', '小叔子': '叔弟', '大姑子': '姑姐', '小姑子': '姑妹',
+  '大姑夫': '姑姐夫', '小姑夫': '姑妹夫'
+};
+
+function withRank(name, rank) {
+  if (name.startsWith('妯娌')) return name.replace('（', '（' + rank).replace('嫂子', '嫂');
+  return rank + (SHORT[name] || name);
+}
+
+// 合在一起排行的称呼
+function rankGroup(base, tail) {
+  if (base === '姑妈' || base === '姑姑') return '姑';
+  if (base === '姨妈' || base === '小姨') return '姨';
+  if (tail && (base === '大姨子' || base === '小姨子')) return '连襟';
+  return base;
+}
+
+// 能直接给出称呼则返回，否则返回 null
+// 同一称呼有多人时，按图上从左到右排行；配偶的排行跟随血亲本人
+function knownName(path, ids) {
+  const title = titleOf(path, ids);
+  if (!title) return null;
+  const name = localName(title.name);
+  if (!title.base) return name;
+  const group = rankGroup(title.base, title.tail);
+  const anchors = Object.values(pathsFrom(ids[0]))
+    .map(p => titleOf(p.steps, p.ids))
+    .filter(t => t && t.base && !t.tail && rankGroup(t.base, title.tail) === group)
+    .map(t => t.anchor)
+    .sort((a, b) => position[a] - position[b]);
+  if (anchors.length < 2) return name;
+  const i = anchors.indexOf(title.anchor);
+  return withRank(name, RANKS[i] || String(i + 1));
+}
+
+// 无固定称呼时，拆成“某某的某某”
+function kinName({ steps, ids }) {
+  if (!steps.length) return '我';
+  for (let k = steps.length; k > 0; k--) {
+    const head = knownName(steps.slice(0, k), ids.slice(0, k + 1));
+    if (head) return k === steps.length ? head : head + '的' + kinName({ steps: steps.slice(k), ids: ids.slice(k) });
+  }
+  return '亲属';
+}
+
+/* ========== 布局 ========== */
+const GAP = 60, COUPLE = 220, NODE_H = 34, PAD = 80;
+
+function generations() {
+  const lv = { [meId]: 0 };
+  const queue = [meId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const [step, id] of neighbors(cur)) {
+      if (id in lv) continue;
+      lv[id] = lv[cur] + (step === 'f' || step === 'm' ? -1 : step === 's' || step === 'd' ? 1 : 0);
+      queue.push(id);
+    }
+  }
+  return lv;
+}
+
+// 计算每一代从左到右的排列顺序：返回 { 代: [id...] }
+function orderRows(lv) {
+  const concat = (...blocks) => blocks.reduce((a, b) => (a || []).concat(b || []), []);
+  const levelsOf = blocks => [...new Set(blocks.flatMap(b => Object.keys(b).map(Number)))];
+
+  // 本人 + 配偶（及其娘家/婆家）+ 子女
+  function core(pid, from) {
+    const p = people[pid], level = lv[pid];
+    const self = { [level]: [pid] };
+    if (!p.union || p.union === from) return self;
+    const f = fams[p.union];
+    const spouseId = f.h === pid ? f.w : f.h;
+    const other = spouseId ? block(spouseId, f.id) : {};
+    const [left, right] = p.g === 'M' ? [self, other] : [other, self];
+    const kids = f.c.map(id => ({ g: people[id].g, b: core(id, f.id) }));
+    const res = {};
+    for (const l of levelsOf([left, right, ...kids.map(k => k.b)])) {
+      res[l] = l > level
+        ? concat(left[l], ...kids.map(k => k.b[l]), right[l])
+        : concat(...kids.filter(k => k.g === 'F').map(k => k.b[l]), left[l], right[l],
+                 ...kids.filter(k => k.g === 'M').map(k => k.b[l]));
+    }
+    return res;
+  }
+
+  // core + 兄弟姐妹 + 父母
+  function block(pid, from) {
+    const p = people[pid], level = lv[pid];
+    const self = core(pid, from);
+    if (!p.birth || p.birth === from) return self;
+    const f = fams[p.birth];
+    const sibs = f.c.map(id => ({ g: people[id].g, b: id === pid ? self : core(id, f.id) }));
+    const dad = f.h ? block(f.h, f.id) : {};
+    const mom = f.w ? block(f.w, f.id) : {};
+    const res = {};
+    for (const l of levelsOf([dad, mom, ...sibs.map(s => s.b)])) {
+      res[l] = l < level
+        ? concat(...sibs.filter(s => s.g === 'F').map(s => s.b[l]), dad[l], mom[l],
+                 ...sibs.filter(s => s.g === 'M').map(s => s.b[l]))
+        : concat(dad[l], ...sibs.map(s => s.b[l]), mom[l]);
+    }
+    return res;
+  }
+
+  return block(meId, null);
+}
+
+// 调整一行的顺序：同辈血亲按长幼从左到右，夫妻保持相邻，其余尽量不动
+function arrangeByAge(row) {
+  const unitOf = {}, units = [];
+  row.forEach((id, i) => {
+    if (unitOf[id]) return;
+    const f = fams[people[id].union];
+    const ids = f && f.h && f.w ? [f.h, f.w] : [id];
+    const unit = { ids, key: i, next: [], waiting: 0 };
+    ids.forEach(m => unitOf[m] = unit);
+    units.push(unit);
+  });
+
+  const done = new Set();
+  for (const id of row) {
+    if (done.has(id)) continue;
+    const group = new Set([id]);
+    for (const m of group) peersOf(m).forEach(q => group.add(q));
+    const chain = [...group].sort(byAge);
+    chain.forEach(m => done.add(m));
+    for (let i = 1; i < chain.length; i++) {
+      unitOf[chain[i - 1]].next.push(unitOf[chain[i]]);
+      unitOf[chain[i]].waiting++;
+    }
+  }
+
+  // 拓扑排序，可选项中优先取原位置靠左者
+  const result = [];
+  const pending = new Set(units);
+  while (pending.size) {
+    const unit = [...pending].filter(u => !u.waiting).sort((a, b) => a.key - b.key)[0];
+    pending.delete(unit);
+    unit.next.forEach(u => u.waiting--);
+    result.push(...unit.ids);
+  }
+  return result;
+}
+
+let position = {};       // id -> 在所在行从左到右的序号
+
+// 确定每一代的左右顺序（称呼排行依赖它，须在生成文字之前调用）
+function layoutRows() {
+  const lv = generations();
+  const rows = orderRows(lv);
+  const levels = Object.keys(rows).map(Number).sort((a, b) => a - b);
+  position = {};
+  for (const l of levels) {
+    rows[l] = arrangeByAge(rows[l]);
+    rows[l].forEach((id, i) => position[id] = i);
+  }
+  return { lv, rows, levels };
+}
+
+// 保持顺序和最小间距的前提下，使节点尽量靠近期望位置（保序回归）
+function solveRow(ids, desired, weight, width) {
+  const offset = [0];
+  for (let i = 1; i < ids.length; i++) {
+    offset[i] = offset[i - 1] + (width[ids[i - 1]] + width[ids[i]]) / 2 + GAP;
+  }
+  const stack = [];
+  ids.forEach((id, i) => {
+    let blk = { sum: (desired[i] - offset[i]) * weight[i], w: weight[i], n: 1 };
+    while (stack.length && stack[stack.length - 1].sum / stack[stack.length - 1].w >= blk.sum / blk.w) {
+      const prev = stack.pop();
+      blk = { sum: prev.sum + blk.sum, w: prev.w + blk.w, n: prev.n + blk.n };
+    }
+    stack.push(blk);
+  });
+  const xs = [];
+  let i = 0;
+  for (const blk of stack) {
+    for (let k = 0; k < blk.n; k++, i++) xs.push(blk.sum / blk.w + offset[i]);
+  }
+  return xs;
+}
+
+function computeX(rows, levels, width) {
+  const x = {};
+  const mean = ids => ids.reduce((s, id) => s + x[id], 0) / ids.length;
+  for (const l of levels) {
+    const ids = rows[l];
+    const xs = solveRow(ids, ids.map(() => 0), ids.map(() => 1), width);
+    const mid = (xs[0] + xs[xs.length - 1]) / 2;
+    ids.forEach((id, i) => x[id] = xs[i] - mid);
+  }
+  // 只有一位家长且只有一个子女时：父亲放左上，母亲放右上
+  const lean = f => !(f.h && f.w) && f.c.length === 1 ? (f.h ? -COUPLE / 2 : COUPLE / 2) : 0;
+  for (let iter = 0; iter < 300; iter++) {
+    for (const l of (iter % 2 ? [...levels].reverse() : levels)) {
+      const ids = rows[l], desired = [], weight = [];
+      for (const id of ids) {
+        const p = people[id];
+        let sum = 0, w = 0;
+        const want = (value, k) => { sum += value * k; w += k; };
+        if (p.union) {
+          const f = fams[p.union];
+          const spouseId = f.h === id ? f.w : f.h;
+          const dir = f.h === id ? -1 : 1;
+          if (f.c.length) want(mean(f.c) + (spouseId ? dir * COUPLE / 2 : lean(f)), 1);
+          else if (spouseId) want(x[spouseId] + dir * ((width[id] + width[spouseId]) / 2 + GAP), 1);
+        }
+        if (p.birth) {
+          const f = fams[p.birth];
+          const parents = [f.h, f.w].filter(Boolean);
+          if (parents.length) {
+            const center = mean(parents) - lean(f);
+            want(x[id] + center - mean(f.c), 1);
+            want(center, 0.15);
+          } else {
+            want(mean(f.c), 0.3);
+          }
+        }
+        desired.push(w ? sum / w : x[id]);
+        weight.push(w || 0.1);
+      }
+      solveRow(ids, desired, weight, width).forEach((v, i) => x[ids[i]] = v);
+    }
+  }
+  return x;
+}
+
+// 计算纵坐标与每个家庭连线的高度
+function computeY(levels, lv, x) {
+  const gaps = {};
+  for (const f of Object.values(fams)) {
+    const g = f.c.length ? lv[f.c[0]] - 1 : lv[f.h || f.w];
+    const xs = familyMembers(f).map(id => x[id]);
+    (gaps[g] = gaps[g] || []).push({ f, min: Math.min(...xs), max: Math.max(...xs) });
+  }
+  const lane = {};
+  const gapHeight = {};
+  for (const g of Object.keys(gaps)) {
+    const ends = [];
+    for (const item of gaps[g].sort((a, b) => a.min - b.min)) {
+      let i = ends.findIndex(end => end + 12 < item.min);
+      if (i < 0) i = ends.length;
+      ends[i] = item.max;
+      lane[item.f.id] = i;
+    }
+    gapHeight[g] = Math.max(90, 60 + ends.length * 14);
+  }
+  const y = {};
+  let cur = levels[0] - 1 in gaps ? gapHeight[levels[0] - 1] : 0;
+  for (const l of levels) {
+    y[l] = cur;
+    cur += NODE_H + (gapHeight[l] || 90);
+  }
+  const bus = {};
+  for (const [g, list] of Object.entries(gaps)) {
+    const level = Number(g);
+    const top = level in y ? y[level] + NODE_H : y[level + 1] - gapHeight[g];
+    for (const { f } of list) bus[f.id] = top + 34 + lane[f.id] * 14;
+  }
+  return { y, bus };
+}
+
+/* ========== 渲染 ========== */
+const viewport = document.getElementById('viewport');
+const stage = document.getElementById('stage');
+const svg = document.getElementById('lines');
+let nodes = {};          // id -> { el, x, y, w }
+let pan = { x: 0, y: 0 };
+let menuEls = [], menuFor = null, hideTimer = null;
+
+function applyPan() {
+  stage.style.transform = `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px)`;
+}
+
+// anchorId：重新布局后保持该节点在屏幕上的位置不变
+function render(anchorId) {
+  const old = nodes[anchorId];
+  const oldPos = old ? { x: old.x + pan.x, y: old.y + pan.y } : null;
+
+  closeMenu();
+  Object.values(nodes).forEach(n => n.el.remove());
+  nodes = {};
+
+  const { lv, rows, levels } = layoutRows();
+  const myPaths = pathsFrom(meId);
+  const viewPaths = viewId === meId ? null : pathsFrom(viewId);
+  const width = {};
+  for (const p of Object.values(people)) {
+    const el = document.createElement('div');
+    el.className = 'node' + (p.id === meId ? ' me' : '') + (viewPaths && p.id === viewId ? ' view' : '');
+    el.textContent = kinName(myPaths[p.id]);
+    if (viewPaths) {
+      const alt = document.createElement('span');
+      alt.className = 'alt';
+      alt.textContent = `（${kinName(viewPaths[p.id])}）`;
+      el.appendChild(alt);
+    }
+    el.addEventListener('mouseenter', () => openMenu(p.id));
+    el.addEventListener('click', () => openMenu(p.id));
+    el.addEventListener('mouseleave', scheduleHide);
+    stage.appendChild(el);
+    width[p.id] = el.offsetWidth;
+    nodes[p.id] = { el, w: el.offsetWidth };
+  }
+
+  const x = computeX(rows, levels, width);
+  const { y, bus } = computeY(levels, lv, x);
+
+  for (const [id, n] of Object.entries(nodes)) {
+    n.x = x[id];
+    n.y = y[lv[id]];
+    n.el.style.left = `${n.x - n.w / 2}px`;
+    n.el.style.top = `${n.y}px`;
+  }
+
+  svg.replaceChildren();
+  for (const f of Object.values(fams)) {
+    const by = bus[f.id];
+    const parents = [f.h, f.w].filter(Boolean);
+    let d = '';
+    for (const id of parents) d += `M${nodes[id].x} ${nodes[id].y + NODE_H}V${by}`;
+    for (const id of f.c) d += `M${nodes[id].x} ${nodes[id].y}V${by}`;
+    const xs = familyMembers(f).map(id => nodes[id].x);
+    d += `M${Math.min(...xs) - 1.5} ${by}H${Math.max(...xs) + 1.5}`;
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+
+  if (oldPos) {
+    pan = { x: oldPos.x - nodes[anchorId].x, y: oldPos.y - nodes[anchorId].y };
+    applyPan();
+  } else {
+    centerView();
+  }
+}
+
+function centerView() {
+  const all = Object.values(nodes);
+  const minY = Math.min(...all.map(n => n.y)), maxY = Math.max(...all.map(n => n.y)) + NODE_H;
+  pan = {
+    x: viewport.clientWidth / 2 - nodes[meId].x,
+    y: Math.max(PAD - minY, (viewport.clientHeight - minY - maxY) / 2)
+  };
+  applyPan();
+}
+
+/* ========== 浮动按钮 ========== */
+function closeMenu() {
+  clearTimeout(hideTimer);
+  menuEls.forEach(el => el.remove());
+  menuEls = [];
+  menuFor = null;
+}
+function scheduleHide() {
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(closeMenu, 350);
+}
+
+function act(pid, fn) {
+  fn();
+  render(people[pid] ? pid : meId);
+}
+
+function openMenu(pid) {
+  clearTimeout(hideTimer);
+  if (menuFor === pid) return;
+  closeMenu();
+  menuFor = pid;
+
+  const p = people[pid], n = nodes[pid];
+  const birth = p.birth ? fams[p.birth] : null;
+  const union = p.union ? fams[p.union] : null;
+
+  const button = (text, cls, onClick, disabled) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.className = cls;
+    b.disabled = !!disabled;
+    b.addEventListener('click', () => act(pid, onClick));
+    return b;
+  };
+  const addButton = (text, kind, female) =>
+    button(text, female ? 'female' : 'male', () => addRelative(pid, kind));
+
+  const group = (left, top, transform, buttons, vertical) => {
+    if (!buttons.length) return;
+    const g = document.createElement('div');
+    g.className = 'group' + (vertical ? ' vertical' : '');
+    g.style.left = `${left}px`;
+    g.style.top = `${top}px`;
+    g.style.transform = transform;
+    g.append(...buttons);
+    g.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    g.addEventListener('mouseleave', scheduleHide);
+    stage.appendChild(g);
+    menuEls.push(g);
+  };
+
+  const parents = [];
+  if (!birth || !birth.h) parents.push(addButton('爸爸', 'f'));
+  if (!birth || !birth.w) parents.push(addButton('妈妈', 'm', true));
+  group(n.x, n.y - 4, 'translate(-50%, -100%)', parents);
+
+  group(n.x - n.w / 2 - 4, n.y + NODE_H / 2, 'translate(-100%, -50%)',
+    [addButton('哥哥', 'ob'), addButton('姐姐', 'os', true)], true);
+  group(n.x + n.w / 2 + 4, n.y + NODE_H / 2, 'translate(0, -50%)',
+    [addButton('弟弟', 'yb'), addButton('妹妹', 'ys', true)], true);
+
+  const below = [addButton('儿子', 's'), addButton('女儿', 'd', true)];
+  if (!union || !union.h || !union.w) {
+    below.push(addButton(p.g === 'M' ? '妻子' : '丈夫', 'sp', p.g === 'M'));
+  }
+  group(n.x, n.y + NODE_H + 4, 'translate(-50%, 0)', below);
+
+  const ops = [];
+  const peers = peersOf(pid);
+  if (peers.length > 1) {
+    const i = peers.indexOf(pid);
+    ops.push(button('← 前移', 'op', () => movePeer(pid, -1), i === 0));
+    ops.push(button('后移 →', 'op', () => movePeer(pid, 1), i === peers.length - 1));
+  }
+  if (pid !== viewId) ops.push(button('切换主角', 'op', () => { viewId = pid; }));
+  if (pid !== meId) ops.push(button('删除', 'op', () => deletePerson(pid)));
+  group(n.x, n.y + NODE_H + 32, 'translate(-50%, 0)', ops);
+}
+
+/* ========== 事件与初始化 ========== */
+function init() {
+  people = {};
+  fams = {};
+  order = [];
+  nextId = 1;
+  region = document.querySelector('input[name=region]:checked').value;
+  const me = newPerson(document.querySelector('input[name=gender]:checked').value);
+  meId = viewId = me.id;
+  ['f', 'm', 's', 'd'].forEach(kind => addRelative(meId, kind));
+  nodes = {};
+  stage.querySelectorAll('.node').forEach(el => el.remove());
+  render();
+}
+
+let drag = null;
+viewport.addEventListener('pointerdown', e => {
+  if (e.target.closest('.node, .group')) return;
+  closeMenu();
+  drag = { x: e.clientX - pan.x, y: e.clientY - pan.y };
+  viewport.setPointerCapture(e.pointerId);
+  viewport.classList.add('dragging');
+});
+viewport.addEventListener('pointermove', e => {
+  if (!drag) return;
+  pan = { x: e.clientX - drag.x, y: e.clientY - drag.y };
+  applyPan();
+});
+const endDrag = () => { drag = null; viewport.classList.remove('dragging'); };
+viewport.addEventListener('pointerup', endDrag);
+viewport.addEventListener('pointercancel', endDrag);
+viewport.addEventListener('wheel', e => {
+  e.preventDefault();
+  closeMenu();
+  pan.x -= e.shiftKey ? e.deltaY : e.deltaX;
+  pan.y -= e.shiftKey ? 0 : e.deltaY;
+  applyPan();
+}, { passive: false });
+
+document.getElementById('center').addEventListener('click', centerView);
+document.getElementById('reset').addEventListener('click', init);
+document.querySelectorAll('input[name=gender]').forEach(radio =>
+  radio.addEventListener('change', () => { setMyGender(radio.value); render(meId); }));
+document.querySelectorAll('input[name=region]').forEach(radio =>
+  radio.addEventListener('change', () => { region = radio.value; render(meId); }));
+
+init();
+</script>
+</body>
+</html>
