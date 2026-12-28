@@ -25,6 +25,15 @@
   .node.view { background: #ffd6d6; border: 2px solid #e00000; }
   .node.outsider { border-style: dashed; color: #555; }
   #lines path.outsider { stroke: #999; stroke-width: 2; stroke-dasharray: 6 4; }
+  .node.ghost { border-style: dotted; border-width: 2px; }
+  .node.path { background: #fff3b0; }
+  .node.hit { background: #ffb74d; border-color: #d35400; box-shadow: 0 0 0 4px rgba(230,126,34,.45); font-weight: bold; }
+  #query { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 8px 16px; border-bottom: 1px solid #ddd; font-size: 14px; }
+  #query input { font: inherit; padding: 3px 8px; }
+  #query button { font: inherit; padding: 3px 12px; cursor: pointer; }
+  #relation { width: min(420px, 60vw); }
+  #result { width: min(240px, 50vw); background: #f5f5f5; font-weight: bold; }
+  #queryMsg { color: #c0392b; font-size: 12px; }
   .node .alt { color: #e00000; font-weight: bold; }
 
   .group { position: absolute; z-index: 10; display: flex; gap: 4px; }
@@ -70,6 +79,12 @@
   <button id="reset">重置</button>
   <span class="hint">鼠标移到方框上添加亲属；同辈从左到右按年龄从大到小，同一称呼按此排行；虚线框为外人；拖动空白处可平移。</span>
 </header>
+<div id="query">
+  <label>关系描述 <input id="relation" autocomplete="off" placeholder="例如：我的爸爸的妈妈的二弟弟的爷爷"></label>
+  <label>称呼 <input id="result" readonly></label>
+  <button id="clearQuery">清除</button>
+  <span id="queryMsg"></span>
+</div>
 <div id="viewport">
   <div id="stage"><svg id="lines" width="1" height="1"></svg></div>
   <div id="legend"></div>
@@ -82,7 +97,7 @@
       <label>留空项沿用 <select id="schemeBase"></select></label>
     </div>
     <div id="fields"></div>
-    <label class="extra">其他称呼（每行一条：通用称呼=叫法，例如 堂伯=堂大爷）
+    <label class="extra">其他称呼（每行一条：通用称呼或关系描述=叫法，例如 堂伯=堂大爷、我的爸爸的妈妈的二弟弟=二舅公）
       <textarea id="extra" rows="3"></textarea>
     </label>
     <div class="actions">
@@ -623,6 +638,174 @@ function kinName({ steps, ids }) {
   return '亲属';
 }
 
+/* ========== 关系描述解析 ========== */
+// 每个词由若干段组成；段内“|”分隔可选路径，“/”分隔可选步骤（补人时取第一个），
+// age 为 o/y 表示须比起点年长/年幼。配偶单独成段，使排行落在血亲上（二嫂 = 二哥的妻子）
+const seg = (spec, age) => ({ paths: spec.split('|').map(p => p.split(' ').map(s => s.split('/'))), age });
+const WORDS = {};
+const define = (names, ...segs) => names.split(' ').forEach(name => WORDS[name] = segs);
+[
+  ['爸爸 爸 爹 父亲', 'f'], ['妈妈 妈 娘 母亲', 'm'],
+  ['爷爷 祖父', 'f f'], ['奶奶 祖母', 'f m'], ['外公 外祖父', 'm f'], ['外婆 外祖母', 'm m'],
+  ['太爷爷 曾祖父', 'f f f'], ['太奶奶 曾祖母', 'f f m'], ['太外公', 'm f f'], ['太外婆', 'm f m'],
+  ['哥哥 哥', 'ob'], ['弟弟 弟', 'yb'], ['姐姐 姐', 'os'], ['妹妹 妹', 'ys'],
+  ['儿子', 's'], ['女儿', 'd'], ['孙子', 's s'], ['孙女', 's d'], ['外孙', 'd s'], ['外孙女', 'd d'], ['曾孙', 's s s'],
+  ['丈夫 老公', 'h'], ['妻子 老婆', 'w'], ['配偶 爱人', 'w/h'],
+  ['伯父 伯伯 伯 大爷', 'f ob'], ['叔叔 叔', 'f yb'],
+  ['姑妈', 'f os'], ['姑姑', 'f ys'], ['姑', 'f os/ys'],
+  ['舅舅 舅', 'm ob/yb'], ['姨妈', 'm os'], ['小姨', 'm ys'], ['姨 阿姨', 'm os/ys'],
+  ['侄子', 'ob/yb s'], ['侄女', 'ob/yb d'], ['外甥', 'os/ys s'], ['外甥女', 'os/ys d']
+].forEach(([names, spec]) => define(names, seg(spec)));
+
+[
+  ['伯母 大娘', 'f ob', 'w'], ['婶婶 婶 婶子', 'f yb', 'w'], ['姑父 姑丈', 'f os/ys', 'h'],
+  ['舅妈 舅母', 'm ob/yb', 'w'], ['姨父 姨丈', 'm os/ys', 'h'], ['小姨父', 'm ys', 'h'],
+  ['嫂子 嫂', 'ob', 'w'], ['弟媳', 'yb', 'w'], ['姐夫', 'os', 'h'], ['妹夫', 'ys', 'h'],
+  ['儿媳 儿媳妇', 's', 'w'], ['女婿', 'd', 'h'],
+  ['岳父', 'w', 'f'], ['岳母', 'w', 'm'], ['公公', 'h', 'f'], ['婆婆', 'h', 'm'],
+  ['大舅子', 'w', 'ob'], ['小舅子', 'w', 'yb'], ['大姨子', 'w', 'os'], ['小姨子', 'w', 'ys'],
+  ['大伯子', 'h', 'ob'], ['小叔子', 'h', 'yb'], ['大姑子', 'h', 'os'], ['小姑子', 'h', 'ys'],
+  ['舅爷爷', 'f m', 'ob/yb'], ['姨奶奶', 'f m', 'os/ys'], ['伯爷爷', 'f f', 'ob'], ['叔爷爷', 'f f', 'yb'],
+  ['姑奶奶', 'f f', 'os/ys'], ['舅外公', 'm m', 'ob/yb'], ['姨外婆', 'm m', 'os/ys']
+].forEach(([names, first, then]) => define(names, seg(first), seg(then)));
+
+define('亲家公', seg('s/d'), seg('w/h'), seg('f'));
+define('亲家母', seg('s/d'), seg('w/h'), seg('m'));
+define('堂哥', seg('f ob/yb s', 'o'));
+define('堂弟', seg('f yb/ob s', 'y'));
+define('堂姐', seg('f ob/yb d', 'o'));
+define('堂妹', seg('f yb/ob d', 'y'));
+define('表哥', seg('m ob/yb/os/ys s|f os/ys s', 'o'));
+define('表弟', seg('m yb/ob/ys/os s|f ys/os s', 'y'));
+define('表姐', seg('m ob/yb/os/ys d|f os/ys d', 'o'));
+define('表妹', seg('m yb/ob/ys/os d|f ys/os d', 'y'));
+for (const [name, base, spouse] of [
+  ['堂嫂', '堂哥', 'w'], ['堂弟媳', '堂弟', 'w'], ['堂姐夫', '堂姐', 'h'], ['堂妹夫', '堂妹', 'h'],
+  ['表嫂', '表哥', 'w'], ['表弟媳', '表弟', 'w'], ['表姐夫', '表姐', 'h'], ['表妹夫', '表妹', 'h']
+]) define(name, ...WORDS[base], seg(spouse));
+define('堂伯', seg('f'), ...WORDS['堂哥']);
+define('堂叔', seg('f'), ...WORDS['堂弟']);
+define('堂姑', seg('f'), seg('f ob/yb d'));
+define('表伯', seg('f'), ...WORDS['表哥']);
+define('表叔', seg('f'), ...WORDS['表弟']);
+define('表姑', seg('f'), seg('m ob/yb/os/ys d|f os/ys d'));
+define('表舅', seg('m'), seg('m ob/yb/os/ys s|f os/ys s'));
+define('表姨', seg('m'), seg('m ob/yb/os/ys d|f os/ys d'));
+
+const RANK_NUM = { '小': -1 };
+RANKS.forEach((r, i) => RANK_NUM[r] = i + 1);
+// 带排行时，年长与年幼的姑、姨合在一起数
+const RANK_AS = { '姑妈': '姑', '姑姑': '姑', '姨妈': '姨' };
+
+// 通用称呼之外，也认当前称呼习惯里的叫法
+function lookupWord(word) {
+  return Object.hasOwn(WORDS, word) ? WORDS[word] : WORDS[Object.keys(WORDS).find(t => localName(t) === word)];
+}
+
+function parseRelation(text) {
+  const rest = text.replace(/\s/g, '').replace(/^我的?/, '');
+  if (!rest) return [];
+  return rest.split('的').map(word => {
+    if (!word) throw new Error('描述不完整');
+    let segs = lookupWord(word), rank = 0;
+    if (!segs && RANK_NUM[word[0]]) {
+      const name = word.slice(1);
+      segs = lookupWord(RANK_AS[name] || name);
+      rank = RANK_NUM[word[0]];
+    }
+    if (!segs) throw new Error(`无法识别“${word}”`);
+    return { word, rank, segs };
+  });
+}
+
+// 从 from 沿 path 能走到的人；anchor 是路上最后一位血亲，用于按长幼排序
+function walk(from, path) {
+  let list = [{ id: from, anchor: from }];
+  for (const steps of path) {
+    list = list.flatMap(({ id, anchor }) => neighbors(id)
+      .filter(([step]) => steps.includes(step))
+      .map(([step, next]) => ({ id: next, anchor: isSpouseStep(step) ? anchor : next })));
+  }
+  return list;
+}
+
+function candidates(subjects, part) {
+  const found = new Map();
+  for (const from of subjects) {
+    for (const path of part.paths) {
+      for (const { id, anchor } of walk(from, path)) {
+        if (id !== from && (!part.age || older(id, from) === (part.age === 'o'))) found.set(id, anchor);
+      }
+    }
+  }
+  return [...found.keys()].sort((a, b) => byAge(found.get(a), found.get(b)));
+}
+
+// 按首选路径补出一位亲属，途中已有的人直接沿用
+function createRelative(subjects, part, word) {
+  const path = part.paths[0];
+  const fits = (id, step) => step === 'w' ? people[id].g === 'M' : step === 'h' ? people[id].g === 'F' : true;
+  const from = subjects.find(id => path[0].some(step => fits(id, step))) ?? subjects[0];
+  let id = from;
+  path.forEach((steps, i) => {
+    const existing = neighbors(id).find(([step]) => steps.includes(step));
+    if (i < path.length - 1 && existing) {
+      id = existing[1];
+      return;
+    }
+    const step = steps.find(s => fits(id, s));
+    if (!step) throw new Error(`“${word}”与前面那人的性别不符`);
+    if (existing && ['f', 'm', 'h', 'w'].includes(step)) throw new Error(`“${word}”只能有一位`);
+    const added = nextId;
+    addRelative(id, isSpouseStep(step) ? 'sp' : step);
+    id = added;
+  });
+  if (part.age && older(id, from) !== (part.age === 'o')) {
+    placeInOrder(id, from, part.age === 'y');
+    sortChildren();
+  }
+}
+
+// 按解析结果从 fromId 出发找人；create 为 true 时补出图中没有的亲属
+function findRelatives(words, fromId, create) {
+  let current = [fromId];
+  const trail = new Set(current);
+  for (const { word, rank, segs } of words) {
+    const ranked = segs.findLastIndex(part => !part.paths[0].flat().some(isSpouseStep));
+    segs.forEach((part, i) => {
+      const k = i === ranked ? rank : 0;
+      let list = candidates(current, part);
+      while (create && list.length < Math.max(k, 1)) {
+        createRelative(current, part, word);
+        list = candidates(current, part);
+      }
+      current = !k ? list : k < 0 ? list.slice(-1) : list.slice(k - 1, k);
+    });
+    current.forEach(id => trail.add(id));
+  }
+  return { targets: current, trail };
+}
+
+// 称呼习惯里的键是否为关系描述（否则是通用称呼）
+function isRule(key) {
+  if (key.includes('的') || key.startsWith('我')) return true;
+  return !Object.hasOwn(WORDS, key) && !!RANK_NUM[key[0]] && !!lookupWord(key.slice(1));
+}
+
+// 当前习惯中用关系描述指定的叫法：{ 人员id: 叫法 }
+function ruleNames(fromId) {
+  const names = {};
+  for (const [key, value] of Object.entries(custom[region]?.map || {})) {
+    if (!isRule(key)) continue;
+    try {
+      findRelatives(parseRelation(key), fromId, false).targets.forEach(id => names[id] = value);
+    } catch {
+      // 无法识别的描述忽略
+    }
+  }
+  return names;
+}
+
 /* ========== 布局 ========== */
 const GAP = 60, COUPLE = 220, NODE_H = 34, PAD = 80;
 
@@ -934,6 +1117,9 @@ function restore() {
 const viewport = document.getElementById('viewport');
 const stage = document.getElementById('stage');
 const svg = document.getElementById('lines');
+const relationInput = document.getElementById('relation');
+const resultInput = document.getElementById('result');
+const queryMsg = document.getElementById('queryMsg');
 let nodes = {};          // id -> { el, x, y, w }
 let pan = { x: 0, y: 0 };
 let menuEls = [], menuFor = null, hideTimer = null;
@@ -951,28 +1137,56 @@ function render(anchorId) {
   Object.values(nodes).forEach(n => n.el.remove());
   nodes = {};
 
+  // 查询时临时补出图中没有的亲属，画完后还原，不写入数据
+  const text = relationInput.value.trim();
+  const realIds = new Set(Object.keys(people));
+  let backup = null, query = null;
+  const undo = () => ({ people, fams, order, nextId } = JSON.parse(backup));
+  queryMsg.textContent = '';
+  document.getElementById('legend').hidden = !!text;
+  if (text) {
+    backup = JSON.stringify({ people, fams, order, nextId });
+    try {
+      query = findRelatives(parseRelation(text), meId, true);
+    } catch (err) {
+      undo();
+      queryMsg.textContent = err.message;
+    }
+  }
+
   const { lv, rows, levels } = layoutRows();
   const myPaths = pathsFrom(meId);
   const viewPaths = viewId === meId ? null : pathsFrom(viewId);
+  const myRules = ruleNames(meId);
+  const viewRules = viewPaths && ruleNames(viewId);
+  const label = (id, fromId, paths, rules) =>
+    people[id].friendOf ? outsiderName(id, fromId, lv) : rules[id] || kinName(paths[id]);
   const width = {};
   for (const p of Object.values(people)) {
     const el = document.createElement('div');
+    const ghost = !realIds.has(String(p.id));
+    const mark = !query ? '' : query.targets.includes(p.id) ? ' hit' : query.trail.has(p.id) ? ' path' : '';
     el.className = 'node' + (p.id === meId ? ' me' : '') + (viewPaths && p.id === viewId ? ' view' : '') +
-      (p.friendOf ? ' outsider' : '');
-    el.textContent = p.friendOf ? outsiderName(p.id, meId, lv) : kinName(myPaths[p.id]);
+      (p.friendOf ? ' outsider' : '') + (ghost ? ' ghost' : '') + mark;
+    el.textContent = label(p.id, meId, myPaths, myRules);
     if (viewPaths) {
       const alt = document.createElement('span');
       alt.className = 'alt';
-      alt.textContent = `（${p.friendOf ? outsiderName(p.id, viewId, lv) : kinName(viewPaths[p.id])}）`;
+      alt.textContent = `（${label(p.id, viewId, viewPaths, viewRules)}）`;
       el.appendChild(alt);
     }
-    el.addEventListener('mouseenter', () => openMenu(p.id));
-    el.addEventListener('click', () => openMenu(p.id));
-    el.addEventListener('mouseleave', scheduleHide);
+    if (!ghost) {
+      el.addEventListener('mouseenter', () => openMenu(p.id));
+      el.addEventListener('click', () => openMenu(p.id));
+      el.addEventListener('mouseleave', scheduleHide);
+    }
     stage.appendChild(el);
     width[p.id] = el.offsetWidth;
     nodes[p.id] = { el, w: el.offsetWidth };
   }
+  resultInput.value = query
+    ? [...new Set(query.targets.map(id => label(id, meId, myPaths, myRules)))].join('、')
+    : '';
 
   const x = computeX(rows, levels, width);
   const { y, bus } = computeY(levels, lv, x);
@@ -1012,7 +1226,20 @@ function render(anchorId) {
   } else {
     centerView();
   }
+  if (backup) undo();
   save();
+}
+
+// 输入关系描述后重画，目标不在可视范围时移过去
+function runQuery() {
+  render(meId);
+  const n = Object.values(nodes).find(n => n.el.classList.contains('hit'));
+  if (!n) return;
+  const x = n.x + pan.x, y = n.y + pan.y;
+  if (x < n.w / 2 || x > viewport.clientWidth - n.w / 2 || y < 0 || y > viewport.clientHeight - NODE_H) {
+    pan = { x: viewport.clientWidth / 2 - n.x, y: viewport.clientHeight / 2 - n.y };
+    applyPan();
+  }
 }
 
 function centerView() {
@@ -1216,15 +1443,25 @@ function saveEditor() {
     const value = input.value.trim();
     if (value) map[input.dataset.title] = value;
   });
+  for (const key of Object.keys(map)) {
+    if (!key.includes('的') && !key.startsWith('我')) continue;
+    try {
+      parseRelation(key);
+    } catch (err) {
+      alert(`“${key}”：${err.message}`);
+      return false;
+    }
+  }
   custom[editingId] = { name: schemeName.value.trim() || '未命名', base: schemeBase.value, map };
   store(SCHEMES_KEY, custom);
   useRegion(editingId);
+  return true;
 }
 
 regionSelect.addEventListener('change', () => useRegion(regionSelect.value));
 schemeBase.addEventListener('change', showInherited);
 editor.querySelector('form').addEventListener('submit', e => {
-  if (e.submitter.value === 'save') saveEditor();
+  if (e.submitter.value === 'save' && !saveEditor()) e.preventDefault();
 });
 document.getElementById('newScheme').addEventListener('click', () => {
   const own = custom[region];
@@ -1283,7 +1520,16 @@ viewport.addEventListener('wheel', e => {
 
 document.getElementById('center').addEventListener('click', centerView);
 document.getElementById('reset').addEventListener('click', () => {
-  if (confirm('重置会清除已保存的亲属数据，确定吗？')) init();
+  if (!confirm('重置会清除已保存的亲属数据，确定吗？')) return;
+  relationInput.value = '';
+  init();
+});
+// 输入法组字过程中不查询
+relationInput.addEventListener('input', e => { if (!e.isComposing) runQuery(); });
+relationInput.addEventListener('compositionend', runQuery);
+document.getElementById('clearQuery').addEventListener('click', () => {
+  relationInput.value = '';
+  render(meId);
 });
 document.querySelectorAll('input[name=gender]').forEach(radio =>
   radio.addEventListener('change', () => { setMyGender(radio.value); render(meId); }));
