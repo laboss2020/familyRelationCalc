@@ -14,6 +14,7 @@
   header .hint { color: #888; font-size: 12px; }
   #viewport { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
   #viewport.dragging { cursor: grabbing; }
+  #legend { position: absolute; left: 12px; bottom: 10px; max-width: min(640px, calc(100% - 24px)); padding: 6px 10px; font-size: 12px; line-height: 1.7; background: rgba(255,255,255,.92); border: 1px solid #ddd; border-radius: 6px; pointer-events: none; }
   #stage { position: absolute; left: 0; top: 0; }
   #lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   #lines path { fill: none; stroke: #0f6fc0; stroke-width: 3; }
@@ -22,6 +23,8 @@
   .node::before { content: ""; position: absolute; inset: -16px; }
   .node.me { border-width: 2px; }
   .node.view { background: #ffd6d6; border: 2px solid #e00000; }
+  .node.outsider { border-style: dashed; color: #555; }
+  #lines path.outsider { stroke: #999; stroke-width: 2; stroke-dasharray: 6 4; }
   .node .alt { color: #e00000; font-weight: bold; }
 
   .group { position: absolute; z-index: 10; display: flex; gap: 4px; }
@@ -65,10 +68,11 @@
   </span>
   <button id="center">居中</button>
   <button id="reset">重置</button>
-  <span class="hint">鼠标移到方框上添加亲属；同辈从左到右按年龄从大到小，同一称呼按此排行；拖动空白处可平移。</span>
+  <span class="hint">鼠标移到方框上添加亲属；同辈从左到右按年龄从大到小，同一称呼按此排行；虚线框为外人；拖动空白处可平移。</span>
 </header>
 <div id="viewport">
   <div id="stage"><svg id="lines" width="1" height="1"></svg></div>
+  <div id="legend"></div>
 </div>
 <dialog id="editor">
   <form method="dialog">
@@ -189,6 +193,13 @@ function movePeer(pid, delta) {
   sortChildren();
 }
 
+// 外人（朋友、邻居、同事等）挂在某位亲属旁边，不属于任何家庭；elder 表示比这位亲属年长
+function addOutsider(pid, g) {
+  const n = newPerson(g);
+  n.friendOf = pid;
+  n.elder = false;
+}
+
 function familyMembers(f) {
   return [f.h, f.w, ...f.c].filter(Boolean);
 }
@@ -217,6 +228,9 @@ function deletePerson(pid) {
       }
     }
   }
+  for (const p of Object.values(people)) {
+    if (p.friendOf && seen.has(p.friendOf)) seen.add(p.id);
+  }
   for (const id of Object.keys(people)) {
     if (!seen.has(Number(id))) delete people[id];
   }
@@ -235,7 +249,7 @@ function deletePerson(pid) {
   }
 
   const removed = before - Object.keys(people).length;
-  if (removed > 1 && !confirm(`将同时删除与其相连的亲属，共 ${removed} 人，确定吗？`)) {
+  if (removed > 1 && !confirm(`将同时删除与其相连的亲属和外人，共 ${removed} 人，确定吗？`)) {
     ({ people, fams, order } = JSON.parse(backup));
     return;
   }
@@ -483,7 +497,7 @@ const PRESETS = {
     '伯父': '大爷', '伯母': '大娘', '婶婶': '婶子',
     '伯爷爷': '大爷爷', '伯奶奶': '大奶奶', '舅爷爷': '舅爷',
     '伯外公': '大姥爷', '叔外公': '叔姥爷', '姑外婆': '姑姥姥', '舅外公': '舅姥爷', '姨外婆': '姨姥姥',
-    '伯外婆': '大姥姥', '叔外婆': '叔姥姥', '姑外公': '姑姥爷', '舅外婆': '舅姥姥', '姨外公': '姨姥爷'
+    '伯外婆': '大姥姥', '叔外婆': '叔姥姥', '姑外公': '姑姥爷', '舅外婆': '舅姥姥', '姨外公': '姨姥爷', '外人伯伯': '大爷'
   } },
   jingjinji: { name: '北京、天津、河北', base: 'north', map: {
     '太爷爷': '太爷', '太奶奶': '太奶', '伯母': '大妈', '婶婶': '婶儿'
@@ -501,7 +515,7 @@ const PRESETS = {
   } },
   wu: { name: '上海、浙江', base: 'south', map: {
     '爸爸': '阿爸', '妈妈': '姆妈', '爷爷': '阿爷', '奶奶': '阿奶', '哥哥': '阿哥', '姐姐': '阿姐', '嫂子': '阿嫂',
-    '伯父': '伯伯', '伯母': '大妈妈', '叔叔': '爷叔', '姑妈': '嬢嬢', '姑姑': '嬢嬢', '姨妈': '阿姨', '小姨': '阿姨'
+    '伯父': '伯伯', '伯母': '大妈妈', '叔叔': '爷叔', '姑妈': '嬢嬢', '姑姑': '嬢嬢', '姨妈': '阿姨', '小姨': '阿姨', '外人叔叔': '爷叔'
   } },
   jianghuai: { name: '江苏、安徽', map: {
     '伯父': '大伯', '伯母': '大妈', '婶婶': '婶娘', '姑妈': '大姑', '姨妈': '大姨', '舅妈': '舅母', '表舅妈': '表舅母'
@@ -517,13 +531,13 @@ const PRESETS = {
   } },
   xinan: { name: '四川、重庆、贵州、云南、西藏', map: {
     '外公': '家公', '外婆': '家婆', '伯父': '伯伯', '伯母': '伯娘', '姑妈': '嬢嬢', '姑姑': '嬢嬢',
-    '舅妈': '舅娘', '表舅妈': '表舅娘', '姑父': '姑爷', '姨父': '姨爹', '小姨父': '姨爹'
+    '舅妈': '舅娘', '表舅妈': '表舅娘', '姑父': '姑爷', '姨父': '姨爹', '小姨父': '姨爹', '外人阿姨': '嬢嬢'
   } },
   min: { name: '福建、台湾、海南', base: 'south', map: {
     '爸爸': '阿爸', '妈妈': '阿母', '爷爷': '阿公', '奶奶': '阿嬷', '外婆': '外嬷',
     '哥哥': '阿兄', '姐姐': '阿姊', '嫂子': '阿嫂', '伯父': '阿伯', '伯母': '阿姆', '叔叔': '阿叔', '婶婶': '阿婶',
     '姑妈': '阿姑', '姑姑': '阿姑', '舅舅': '阿舅', '舅妈': '阿妗', '姨妈': '阿姨', '小姨': '阿姨',
-    '儿媳': '新妇', '女婿': '囝婿'
+    '儿媳': '新妇', '女婿': '囝婿', '外人爷爷': '阿公', '外人奶奶': '阿嬷'
   } },
   yue: { name: '广东、广西、香港、澳门', base: 'south', map: {
     '奶奶': '嫲嫲', '外公': '公公', '外婆': '婆婆', '太爷爷': '太爷', '太奶奶': '太嫲', '太外公': '太公', '太外婆': '太婆',
@@ -531,7 +545,7 @@ const PRESETS = {
     '伯母': '伯娘', '叔叔': '阿叔', '婶婶': '阿婶', '姑姑': '姑姐', '舅舅': '舅父', '舅妈': '舅母', '小姨': '阿姨',
     '丈夫': '老公', '妻子': '老婆', '儿子': '仔', '女儿': '女', '儿媳': '新抱',
     '公公': '老爷', '婆婆': '奶奶', '岳父': '外父', '岳母': '外母',
-    '大伯子': '大伯', '小叔子': '叔仔', '大姑子': '姑奶', '小姑子': '姑仔', '大舅子': '大舅', '小舅子': '舅仔', '小姨子': '姨仔'
+    '大伯子': '大伯', '小叔子': '叔仔', '大姑子': '姑奶', '小姑子': '姑仔', '大舅子': '大舅', '小舅子': '舅仔', '小姨子': '姨仔', '外人爷爷': '阿公', '外人奶奶': '阿婆'
   } }
 };
 let custom = {};         // 自定义习惯：id -> { name, base, map }
@@ -586,6 +600,19 @@ function knownName(path, ids) {
   return withRank(name, RANKS[i] || String(i + 1));
 }
 
+// 外人按辈分称呼；键带“外人”前缀，便于在称呼习惯中与亲属分开设置
+function outsiderName(id, fromId, lv) {
+  const p = people[id];
+  const d = lv[id] - lv[fromId];
+  const pick = (a, b) => p.g === 'M' ? a : b;
+  const word = d > 0 ? pick('小伙子', '姑娘')
+    : d === 0 ? (p.elder ? pick('大哥', '大姐') : pick('小弟', '小妹'))
+    : d === -1 ? pick(p.elder ? '伯伯' : '叔叔', '阿姨')
+    : d === -2 ? pick('爷爷', '奶奶')
+    : pick('太爷爷', '太奶奶');
+  return localName('外人' + word).replace(/^外人/, '');
+}
+
 // 无固定称呼时，拆成“某某的某某”
 function kinName({ steps, ids }) {
   if (!steps.length) return '我';
@@ -609,6 +636,9 @@ function generations() {
       lv[id] = lv[cur] + (step === 'f' || step === 'm' ? -1 : step === 's' || step === 'd' ? 1 : 0);
       queue.push(id);
     }
+  }
+  for (const p of Object.values(people)) {
+    if (p.friendOf) lv[p.id] = lv[p.friendOf];
   }
   return lv;
 }
@@ -724,7 +754,10 @@ function layoutRows() {
   const levels = Object.keys(rows).map(Number).sort((a, b) => a - b);
   position = {};
   for (const l of levels) {
-    rows[l] = arrangeByAge(rows[l]);
+    rows[l] = arrangeByAge(rows[l]).flatMap(id => {
+      const friends = Object.values(people).filter(p => p.friendOf === id);
+      return [...friends.filter(p => p.elder).map(p => p.id), id, ...friends.filter(p => !p.elder).map(p => p.id)];
+    });
     rows[l].forEach((id, i) => position[id] = i);
   }
   return { lv, rows, levels };
@@ -771,6 +804,9 @@ function computeX(rows, levels, width) {
         const p = people[id];
         let sum = 0, w = 0;
         const want = (value, k) => { sum += value * k; w += k; };
+        if (p.friendOf) {
+          want(x[p.friendOf] + (p.elder ? -1 : 1) * ((width[id] + width[p.friendOf]) / 2 + GAP), 0.5);
+        }
         if (p.union) {
           const f = fams[p.union];
           const spouseId = f.h === id ? f.w : f.h;
@@ -921,12 +957,13 @@ function render(anchorId) {
   const width = {};
   for (const p of Object.values(people)) {
     const el = document.createElement('div');
-    el.className = 'node' + (p.id === meId ? ' me' : '') + (viewPaths && p.id === viewId ? ' view' : '');
-    el.textContent = kinName(myPaths[p.id]);
+    el.className = 'node' + (p.id === meId ? ' me' : '') + (viewPaths && p.id === viewId ? ' view' : '') +
+      (p.friendOf ? ' outsider' : '');
+    el.textContent = p.friendOf ? outsiderName(p.id, meId, lv) : kinName(myPaths[p.id]);
     if (viewPaths) {
       const alt = document.createElement('span');
       alt.className = 'alt';
-      alt.textContent = `（${kinName(viewPaths[p.id])}）`;
+      alt.textContent = `（${p.friendOf ? outsiderName(p.id, viewId, lv) : kinName(viewPaths[p.id])}）`;
       el.appendChild(alt);
     }
     el.addEventListener('mouseenter', () => openMenu(p.id));
@@ -958,6 +995,14 @@ function render(anchorId) {
     d += `M${Math.min(...xs) - 1.5} ${by}H${Math.max(...xs) + 1.5}`;
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  for (const p of Object.values(people)) {
+    if (!p.friendOf) continue;
+    const a = nodes[p.friendOf];
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('class', 'outsider');
+    path.setAttribute('d', `M${a.x} ${a.y + NODE_H / 2}H${nodes[p.id].x}`);
     svg.appendChild(path);
   }
 
@@ -1032,6 +1077,15 @@ function openMenu(pid) {
     menuEls.push(g);
   };
 
+  if (p.friendOf) {
+    group(n.x, n.y + NODE_H + 4, 'translate(-50%, 0)', [
+      button('← 前移（年长）', 'op', () => { p.elder = true; }, p.elder),
+      button('后移（年幼） →', 'op', () => { p.elder = false; }, !p.elder),
+      button('删除', 'op', () => deletePerson(pid))
+    ]);
+    return;
+  }
+
   const parents = [];
   if (!birth || !birth.h) parents.push(addButton('爸爸', 'f'));
   if (!birth || !birth.w) parents.push(addButton('妈妈', 'm', true));
@@ -1055,6 +1109,8 @@ function openMenu(pid) {
     ops.push(button('← 前移', 'op', () => movePeer(pid, -1), i === 0));
     ops.push(button('后移 →', 'op', () => movePeer(pid, 1), i === peers.length - 1));
   }
+  ops.push(button('外人(男)', 'male', () => addOutsider(pid, 'M')));
+  ops.push(button('外人(女)', 'female', () => addOutsider(pid, 'F')));
   if (pid !== viewId) ops.push(button('切换主角', 'op', () => { viewId = pid; }));
   if (pid !== meId) ops.push(button('删除', 'op', () => deletePerson(pid)));
   group(n.x, n.y + NODE_H + 32, 'translate(-50%, 0)', ops);
@@ -1066,7 +1122,8 @@ const FIELD_GROUPS = [
   ['同辈与配偶', '丈夫 妻子 哥哥 弟弟 姐姐 妹妹 嫂子 弟媳 姐夫 妹夫'],
   ['父母辈', '伯父 伯母 叔叔 婶婶 姑妈 姑姑 姑父 舅舅 舅妈 姨妈 小姨 姨父 小姨父'],
   ['姻亲', '公公 婆婆 岳父 岳母 儿媳 女婿 亲家公 亲家母 大伯子 小叔子 大姑子 小姑子 大舅子 小舅子 大姨子 小姨子'],
-  ['堂表与子侄', '堂哥 堂弟 堂姐 堂妹 表哥 表弟 表姐 表妹 侄子 侄女 外甥 外甥女']
+  ['堂表与子侄', '堂哥 堂弟 堂姐 堂妹 表哥 表弟 表姐 表妹 侄子 侄女 外甥 外甥女'],
+  ['外人', '外人伯伯 外人叔叔 外人阿姨 外人爷爷 外人奶奶 外人太爷爷 外人太奶奶 外人大哥 外人大姐 外人小弟 外人小妹 外人小伙子 外人姑娘']
 ].map(([label, names]) => [label, names.split(' ')]);
 
 const regionSelect = document.getElementById('region');
@@ -1092,6 +1149,16 @@ function refreshRegions() {
   regionSelect.value = region;
   document.getElementById('editScheme').disabled = !custom[region];
   document.getElementById('delScheme').disabled = !custom[region];
+  showLegend();
+}
+
+// 图上亲属的叫法可能恰好都相同，这里列出当前习惯有哪些不同
+function showLegend() {
+  const titles = new Set([...FIELD_GROUPS.flatMap(([, names]) => names), ...Object.keys(custom[region]?.map || {})]);
+  const diffs = [...titles].filter(t => localName(t) !== t).map(t => `${t}→${localName(t)}`);
+  document.getElementById('legend').textContent = diffs.length
+    ? `${scheme(region).name}的不同叫法（图中有对应亲属时生效）：${diffs.join('，')}`
+    : `${scheme(region).name}：与通用称呼相同`;
 }
 
 function useRegion(id) {
@@ -1103,7 +1170,7 @@ function useRegion(id) {
 // 输入框的灰色提示为留空时实际使用的叫法
 function showInherited() {
   fields.querySelectorAll('input').forEach(input =>
-    input.placeholder = localName(input.dataset.title, schemeBase.value));
+    input.placeholder = localName(input.dataset.title, schemeBase.value).replace(/^外人/, ''));
 }
 
 function openEditor(id, name, base, map) {
@@ -1122,7 +1189,7 @@ function openEditor(id, name, base, map) {
       listed.add(title);
       const row = document.createElement('label');
       const text = document.createElement('span');
-      text.textContent = title;
+      text.textContent = title.replace(/^外人/, '');
       const input = document.createElement('input');
       input.maxLength = 12;
       input.dataset.title = title;
