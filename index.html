@@ -32,6 +32,22 @@
   .group button.op { background: #fff8dc; border-color: #c9a227; }
   .group button:hover:not(:disabled) { filter: brightness(.93); }
   .group button:disabled { opacity: .45; cursor: default; }
+
+  header select, header button { font: inherit; }
+  #editor { margin: auto; width: min(760px, 94vw); max-height: 90vh; padding: 16px; border: 1px solid #888; border-radius: 8px; font-size: 14px; }
+  #editor::backdrop { background: rgba(0,0,0,.3); }
+  #editor h2 { font-size: 16px; margin-bottom: 10px; }
+  #editor h3 { font-size: 13px; color: #0f6fc0; margin: 12px 0 6px; }
+  #editor .row { display: flex; flex-wrap: wrap; gap: 16px; }
+  #editor .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 12px; }
+  #editor .grid label { display: flex; align-items: center; gap: 6px; }
+  #editor .grid span { width: 4.5em; flex: none; }
+  #editor .grid input { width: 100%; min-width: 0; }
+  #editor input, #editor select, #editor textarea { font: inherit; padding: 2px 4px; }
+  #editor textarea { display: block; width: 100%; margin-top: 4px; }
+  #editor .extra { display: block; margin-top: 12px; }
+  #editor .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  #editor .actions button { font: inherit; padding: 4px 16px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -42,8 +58,10 @@
     <label><input type="radio" name="gender" value="F"> 女</label>
   </span>
   <span>称呼习惯：
-    <label><input type="radio" name="region" value="south" checked> 南方</label>
-    <label><input type="radio" name="region" value="north"> 北方</label>
+    <select id="region"></select>
+    <button id="newScheme" title="以当前习惯为基础新建">新建</button>
+    <button id="editScheme">编辑</button>
+    <button id="delScheme">删除</button>
   </span>
   <button id="center">居中</button>
   <button id="reset">重置</button>
@@ -52,6 +70,23 @@
 <div id="viewport">
   <div id="stage"><svg id="lines" width="1" height="1"></svg></div>
 </div>
+<dialog id="editor">
+  <form method="dialog">
+    <h2>自定义称呼习惯</h2>
+    <div class="row">
+      <label>名称 <input id="schemeName" required maxlength="30"></label>
+      <label>留空项沿用 <select id="schemeBase"></select></label>
+    </div>
+    <div id="fields"></div>
+    <label class="extra">其他称呼（每行一条：通用称呼=叫法，例如 堂伯=堂大爷）
+      <textarea id="extra" rows="3"></textarea>
+    </label>
+    <div class="actions">
+      <button value="save">保存</button>
+      <button value="cancel" formnovalidate>取消</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 "use strict";
@@ -432,35 +467,89 @@ function titleOf(path, ids) {
 
 const RANKS = ['大', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
 
-// 南北方说法：只列出与通用称呼不同的部分
-const REGIONAL = {
-  south: {
+// 称呼习惯：map 只列出与通用称呼不同的部分，没有列出的沿用 base
+// 各省为常见说法，省内各地差异较大，可在此基础上新建自定义习惯
+const PRESETS = {
+  south: { name: '南方通用', map: {
     '太爷爷': '太公', '太奶奶': '太婆', '太外公': '外太公', '太外婆': '外太婆',
     '姑父': '姑丈', '姨父': '姨丈', '小姨父': '姨丈', '堂姑父': '堂姑丈', '表姑父': '表姑丈', '表姨父': '表姨丈',
     '伯爷爷': '伯公', '叔爷爷': '叔公', '姑奶奶': '姑婆', '舅爷爷': '舅公', '姨奶奶': '姨婆',
     '伯奶奶': '伯婆', '叔奶奶': '叔婆', '姑爷爷': '姑丈公', '舅奶奶': '舅婆', '姨爷爷': '姨丈公',
     '伯外公': '外伯公', '叔外公': '外叔公', '姑外婆': '外姑婆', '舅外公': '外舅公', '姨外婆': '外姨婆',
     '伯外婆': '外伯婆', '叔外婆': '外叔婆', '姑外公': '外姑丈公', '舅外婆': '外舅婆', '姨外公': '外姨丈公'
-  },
-  north: {
+  } },
+  north: { name: '北方通用', map: {
     '外公': '姥爷', '外婆': '姥姥', '太外公': '太姥爷', '太外婆': '太姥姥',
     '伯父': '大爷', '伯母': '大娘', '婶婶': '婶子',
     '伯爷爷': '大爷爷', '伯奶奶': '大奶奶', '舅爷爷': '舅爷',
     '伯外公': '大姥爷', '叔外公': '叔姥爷', '姑外婆': '姑姥姥', '舅外公': '舅姥爷', '姨外婆': '姨姥姥',
     '伯外婆': '大姥姥', '叔外婆': '叔姥姥', '姑外公': '姑姥爷', '舅外婆': '舅姥姥', '姨外公': '姨姥爷'
-  }
+  } },
+  jingjinji: { name: '北京、天津、河北', base: 'north', map: {
+    '太爷爷': '太爷', '太奶奶': '太奶', '伯母': '大妈', '婶婶': '婶儿'
+  } },
+  dongbei: { name: '黑龙江、吉林、辽宁、内蒙古、山东', base: 'north', map: {
+    '太爷爷': '太爷', '太奶奶': '太奶', '婶婶': '婶儿', '姑妈': '大姑', '姨妈': '大姨', '女婿': '姑爷'
+  } },
+  zhongyuan: { name: '河南、山西', base: 'north', map: {
+    '太爷爷': '太爷', '太奶奶': '太奶', '舅妈': '妗子', '表舅妈': '表妗子'
+  } },
+  xibei: { name: '陕西、甘肃、宁夏、青海、新疆', map: {
+    '外公': '外爷', '外婆': '外奶奶', '伯母': '大妈', '舅妈': '妗子', '表舅妈': '表妗子',
+    '伯外公': '大外爷', '叔外公': '叔外爷', '舅外公': '舅外爷',
+    '姑外婆': '姑外奶奶', '姨外婆': '姨外奶奶', '舅外婆': '舅外奶奶'
+  } },
+  wu: { name: '上海、浙江', base: 'south', map: {
+    '爸爸': '阿爸', '妈妈': '姆妈', '爷爷': '阿爷', '奶奶': '阿奶', '哥哥': '阿哥', '姐姐': '阿姐', '嫂子': '阿嫂',
+    '伯父': '伯伯', '伯母': '大妈妈', '叔叔': '爷叔', '姑妈': '嬢嬢', '姑姑': '嬢嬢', '姨妈': '阿姨', '小姨': '阿姨'
+  } },
+  jianghuai: { name: '江苏、安徽', map: {
+    '伯父': '大伯', '伯母': '大妈', '婶婶': '婶娘', '姑妈': '大姑', '姨妈': '大姨', '舅妈': '舅母', '表舅妈': '表舅母'
+  } },
+  hubei: { name: '湖北', map: {
+    '爷爷': '爹爹', '奶奶': '婆婆', '外公': '家公', '外婆': '家婆', '伯父': '伯伯', '伯母': '伯妈'
+  } },
+  hunan: { name: '湖南', map: {
+    '爷爷': '爹爹', '奶奶': '娭毑', '伯父': '伯伯', '伯母': '伯娘', '舅妈': '舅母', '表舅妈': '表舅母'
+  } },
+  jiangxi: { name: '江西', map: {
+    '爷爷': '公公', '奶奶': '婆婆', '伯父': '伯伯', '舅妈': '舅母', '表舅妈': '表舅母', '姑父': '姑丈', '姨父': '姨丈', '小姨父': '姨丈'
+  } },
+  xinan: { name: '四川、重庆、贵州、云南、西藏', map: {
+    '外公': '家公', '外婆': '家婆', '伯父': '伯伯', '伯母': '伯娘', '姑妈': '嬢嬢', '姑姑': '嬢嬢',
+    '舅妈': '舅娘', '表舅妈': '表舅娘', '姑父': '姑爷', '姨父': '姨爹', '小姨父': '姨爹'
+  } },
+  min: { name: '福建、台湾、海南', base: 'south', map: {
+    '爸爸': '阿爸', '妈妈': '阿母', '爷爷': '阿公', '奶奶': '阿嬷', '外婆': '外嬷',
+    '哥哥': '阿兄', '姐姐': '阿姊', '嫂子': '阿嫂', '伯父': '阿伯', '伯母': '阿姆', '叔叔': '阿叔', '婶婶': '阿婶',
+    '姑妈': '阿姑', '姑姑': '阿姑', '舅舅': '阿舅', '舅妈': '阿妗', '姨妈': '阿姨', '小姨': '阿姨',
+    '儿媳': '新妇', '女婿': '囝婿'
+  } },
+  yue: { name: '广东、广西、香港、澳门', base: 'south', map: {
+    '奶奶': '嫲嫲', '外公': '公公', '外婆': '婆婆', '太爷爷': '太爷', '太奶奶': '太嫲', '太外公': '太公', '太外婆': '太婆',
+    '哥哥': '阿哥', '弟弟': '细佬', '姐姐': '家姐', '妹妹': '细妹', '嫂子': '阿嫂', '弟媳': '弟妇',
+    '伯母': '伯娘', '叔叔': '阿叔', '婶婶': '阿婶', '姑姑': '姑姐', '舅舅': '舅父', '舅妈': '舅母', '小姨': '阿姨',
+    '丈夫': '老公', '妻子': '老婆', '儿子': '仔', '女儿': '女', '儿媳': '新抱',
+    '公公': '老爷', '婆婆': '奶奶', '岳父': '外父', '岳母': '外母',
+    '大伯子': '大伯', '小叔子': '叔仔', '大姑子': '姑奶', '小姑子': '姑仔', '大舅子': '大舅', '小舅子': '舅仔', '小姨子': '姨仔'
+  } }
 };
+let custom = {};         // 自定义习惯：id -> { name, base, map }
 let region = 'south';
 
-function localName(name) {
-  if (REGIONAL[region][name]) return REGIONAL[region][name];
-  return name.startsWith('太') ? '太' + localName(name.slice(1)) : name;
+const scheme = id => PRESETS[id] || custom[id];
+
+function localName(name, id = region) {
+  for (let s = scheme(id); s; s = scheme(s.base)) {
+    if (s.map[name]) return s.map[name];
+  }
+  return name.startsWith('太') ? '太' + localName(name.slice(1), id) : name;
 }
 
-// 加排行时使用的简称，如 二哥哥 → 二哥
+// 加排行时使用的简称（叠字和“阿”字头另有通用规则），如 二嫂子 → 二嫂
 const SHORT = {
-  '哥哥': '哥', '弟弟': '弟', '姐姐': '姐', '妹妹': '妹', '嫂子': '嫂', '婶子': '婶',
-  '伯父': '伯', '叔叔': '叔', '婶婶': '婶', '姑妈': '姑', '姑姑': '姑', '舅舅': '舅', '姨妈': '姨', '小姨': '姨', '小姨父': '姨父',
+  '嫂子': '嫂', '婶子': '婶', '伯父': '伯', '姑妈': '姑', '姨妈': '姨', '小姨': '姨', '小姨父': '姨父',
+  '大姑': '姑', '大姨': '姨', '大伯': '伯', '大舅': '舅', '大妈妈': '妈', '姑姐': '姑', '细佬': '弟', '细妹': '妹',
   '大舅子': '舅哥', '小舅子': '舅弟', '大姨子': '姨姐', '小姨子': '姨妹',
   '大伯子': '伯哥', '小叔子': '叔弟', '大姑子': '姑姐', '小姑子': '姑妹',
   '大姑夫': '姑姐夫', '小姑夫': '姑妹夫'
@@ -468,7 +557,7 @@ const SHORT = {
 
 function withRank(name, rank) {
   if (name.startsWith('妯娌')) return name.replace('（', '（' + rank).replace('嫂子', '嫂');
-  return rank + (SHORT[name] || name);
+  return rank + (SHORT[name] || name.replace(/^阿(?=.)/, '').replace(/^(.)\1$/, '$1'));
 }
 
 // 合在一起排行的称呼
@@ -571,38 +660,56 @@ function orderRows(lv) {
   return block(meId, null);
 }
 
-// 调整一行的顺序：同辈血亲按长幼从左到右，夫妻保持相邻，其余尽量不动
+// “我”、我的配偶以及两人的直系长辈
+function directLine() {
+  const me = people[meId];
+  const f = fams[me.union];
+  const line = new Set([meId, ...(f ? [f.h, f.w].filter(Boolean) : [])]);
+  for (const id of line) {
+    const birth = fams[people[id].birth];
+    if (birth) [birth.h, birth.w].filter(Boolean).forEach(p => line.add(p));
+  }
+  return line;
+}
+
+// 调整一行的顺序：同辈血亲按长幼从左到右，丈夫在妻子左边，其余尽量不动。
+// 外来配偶紧跟另一半；双方都有娘家/本家的夫妻，中间可以排兄弟姐妹（如爸爸与妈妈之间的舅舅）
 function arrangeByAge(row) {
+  const line = directLine();
+  const isFollower = id => !people[id].birth && !line.has(id);
   const unitOf = {}, units = [];
+  const link = (a, b) => unitOf[a].next.push(unitOf[b]);
   row.forEach((id, i) => {
     if (unitOf[id]) return;
     const f = fams[people[id].union];
-    const ids = f && f.h && f.w ? [f.h, f.w] : [id];
-    const unit = { ids, key: i, next: [], waiting: 0 };
+    const ids = f && f.h && f.w && (isFollower(f.h) || isFollower(f.w)) ? [f.h, f.w] : [id];
+    const unit = { ids, key: i, next: [] };
     ids.forEach(m => unitOf[m] = unit);
     units.push(unit);
   });
 
   const done = new Set();
   for (const id of row) {
+    const f = fams[people[id].union];
+    if (f && f.h === id && f.w && unitOf[f.w] !== unitOf[id]) link(id, f.w);
     if (done.has(id)) continue;
     const group = new Set([id]);
     for (const m of group) peersOf(m).forEach(q => group.add(q));
     const chain = [...group].sort(byAge);
     chain.forEach(m => done.add(m));
-    for (let i = 1; i < chain.length; i++) {
-      unitOf[chain[i - 1]].next.push(unitOf[chain[i]]);
-      unitOf[chain[i]].waiting++;
-    }
+    for (let i = 1; i < chain.length; i++) link(chain[i - 1], chain[i]);
   }
 
-  // 拓扑排序，可选项中优先取原位置靠左者
+  // 拓扑排序；优先级取自身及后继的最靠左原位置，使年长者紧挨着排在前面
+  const waiting = new Map(units.map(u => [u, 0]));
+  units.forEach(u => u.next.forEach(v => waiting.set(v, waiting.get(v) + 1)));
+  const rank = u => u.rank ?? (u.rank = Math.min(u.key, ...u.next.map(rank)));
   const result = [];
-  const pending = new Set(units);
-  while (pending.size) {
-    const unit = [...pending].filter(u => !u.waiting).sort((a, b) => a.key - b.key)[0];
-    pending.delete(unit);
-    unit.next.forEach(u => u.waiting--);
+  while (waiting.size) {
+    const unit = [...waiting.keys()].filter(u => !waiting.get(u))
+      .sort((a, b) => rank(a) - rank(b) || a.key - b.key)[0];
+    waiting.delete(unit);
+    unit.next.forEach(u => waiting.set(u, waiting.get(u) - 1));
     result.push(...unit.ids);
   }
   return result;
@@ -697,19 +804,38 @@ function computeY(levels, lv, x) {
   for (const f of Object.values(fams)) {
     const g = f.c.length ? lv[f.c[0]] - 1 : lv[f.h || f.w];
     const xs = familyMembers(f).map(id => x[id]);
-    (gaps[g] = gaps[g] || []).push({ f, min: Math.min(...xs), max: Math.max(...xs) });
+    (gaps[g] = gaps[g] || []).push({
+      f, min: Math.min(...xs), max: Math.max(...xs),
+      top: [f.h, f.w].filter(Boolean).map(id => x[id]),   // 从上方垂下的竖线
+      bottom: f.c.map(id => x[id])                        // 向下方延伸的竖线
+    });
   }
+  // 水平线 a 排在 b 上方时产生的交叉数
+  const crossings = (a, b) =>
+    a.bottom.filter(v => v >= b.min && v <= b.max).length +
+    b.top.filter(v => v >= a.min && v <= a.max).length;
   const lane = {};
   const gapHeight = {};
   for (const g of Object.keys(gaps)) {
-    const ends = [];
+    // 逐条插入到交叉最少的位置（靠前者在上方）
+    const ordered = [];
     for (const item of gaps[g].sort((a, b) => a.min - b.min)) {
-      let i = ends.findIndex(end => end + 12 < item.min);
-      if (i < 0) i = ends.length;
-      ends[i] = item.max;
-      lane[item.f.id] = i;
+      let best = 0, bestCost = Infinity;
+      for (let p = 0; p <= ordered.length; p++) {
+        const cost = ordered.reduce((s, o, i) => s + (i < p ? crossings(o, item) : crossings(item, o)), 0);
+        if (cost < bestCost) { best = p; bestCost = cost; }
+      }
+      ordered.splice(best, 0, item);
     }
-    gapHeight[g] = Math.max(90, 60 + ends.length * 14);
+    let count = 0;
+    ordered.forEach((item, i) => {
+      const above = ordered.slice(0, i)
+        .filter(o => o.min <= item.max + 12 && item.min <= o.max + 12)
+        .map(o => lane[o.f.id] + 1);
+      lane[item.f.id] = Math.max(0, ...above);
+      count = Math.max(count, lane[item.f.id] + 1);
+    });
+    gapHeight[g] = Math.max(90, 60 + count * 14);
   }
   const y = {};
   let cur = levels[0] - 1 in gaps ? gapHeight[levels[0] - 1] : 0;
@@ -724,6 +850,48 @@ function computeY(levels, lv, x) {
     for (const { f } of list) bus[f.id] = top + 34 + lane[f.id] * 14;
   }
   return { y, bus };
+}
+
+/* ========== 本地存储 ========== */
+const STORAGE_KEY = 'familyRelationCalc';
+const SCHEMES_KEY = 'familyRelationCalc.schemes';   // 单独保存，重置亲属时保留
+
+function store(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // 浏览器禁用存储或空间已满时不保存
+  }
+}
+
+function save() {
+  store(STORAGE_KEY, { people, fams, order, nextId, meId, viewId, region });
+}
+
+function loadSchemes() {
+  try {
+    const data = JSON.parse(localStorage.getItem(SCHEMES_KEY)) || {};
+    custom = Object.fromEntries(Object.entries(data)
+      .filter(([, s]) => s && typeof s.name === 'string' && s.map && typeof s.map === 'object')
+      .map(([id, s]) => [id, { name: s.name, base: PRESETS[s.base] ? s.base : '', map: s.map }]));
+  } catch {
+    custom = {};
+  }
+}
+
+// 恢复上次的数据并显示；没有数据或数据损坏时返回 false
+function restore() {
+  try {
+    const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (!data) return false;
+    ({ people, fams, order, nextId, meId, viewId } = data);
+    if (scheme(data.region)) region = data.region;
+    document.querySelector(`input[name=gender][value=${people[meId].g}]`).checked = true;
+    render();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /* ========== 渲染 ========== */
@@ -799,6 +967,7 @@ function render(anchorId) {
   } else {
     centerView();
   }
+  save();
 }
 
 function centerView() {
@@ -891,13 +1060,128 @@ function openMenu(pid) {
   group(n.x, n.y + NODE_H + 32, 'translate(-50%, 0)', ops);
 }
 
+/* ========== 称呼习惯管理 ========== */
+const FIELD_GROUPS = [
+  ['直系', '爸爸 妈妈 爷爷 奶奶 外公 外婆 太爷爷 太奶奶 太外公 太外婆 儿子 女儿 孙子 孙女 外孙 外孙女'],
+  ['同辈与配偶', '丈夫 妻子 哥哥 弟弟 姐姐 妹妹 嫂子 弟媳 姐夫 妹夫'],
+  ['父母辈', '伯父 伯母 叔叔 婶婶 姑妈 姑姑 姑父 舅舅 舅妈 姨妈 小姨 姨父 小姨父'],
+  ['姻亲', '公公 婆婆 岳父 岳母 儿媳 女婿 亲家公 亲家母 大伯子 小叔子 大姑子 小姑子 大舅子 小舅子 大姨子 小姨子'],
+  ['堂表与子侄', '堂哥 堂弟 堂姐 堂妹 表哥 表弟 表姐 表妹 侄子 侄女 外甥 外甥女']
+].map(([label, names]) => [label, names.split(' ')]);
+
+const regionSelect = document.getElementById('region');
+const editor = document.getElementById('editor');
+const schemeName = document.getElementById('schemeName');
+const schemeBase = document.getElementById('schemeBase');
+const fields = document.getElementById('fields');
+const extra = document.getElementById('extra');
+let editingId = null;
+
+const toOption = ([id, s]) => new Option(s.name, id);
+
+function refreshRegions() {
+  const group = (label, entries) => {
+    const g = document.createElement('optgroup');
+    g.label = label;
+    g.append(...entries.map(toOption));
+    return g;
+  };
+  const presets = Object.entries(PRESETS);
+  regionSelect.replaceChildren(group('通用', presets.slice(0, 2)), group('各省习惯', presets.slice(2)));
+  if (Object.keys(custom).length) regionSelect.append(group('自定义', Object.entries(custom)));
+  regionSelect.value = region;
+  document.getElementById('editScheme').disabled = !custom[region];
+  document.getElementById('delScheme').disabled = !custom[region];
+}
+
+function useRegion(id) {
+  region = id;
+  refreshRegions();
+  render(meId);
+}
+
+// 输入框的灰色提示为留空时实际使用的叫法
+function showInherited() {
+  fields.querySelectorAll('input').forEach(input =>
+    input.placeholder = localName(input.dataset.title, schemeBase.value));
+}
+
+function openEditor(id, name, base, map) {
+  editingId = id;
+  schemeName.value = name;
+  schemeBase.replaceChildren(new Option('通用称呼', ''), ...Object.entries(PRESETS).map(toOption));
+  schemeBase.value = base;
+
+  const listed = new Set();
+  fields.replaceChildren(...FIELD_GROUPS.flatMap(([label, titles]) => {
+    const heading = document.createElement('h3');
+    heading.textContent = label;
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    for (const title of titles) {
+      listed.add(title);
+      const row = document.createElement('label');
+      const text = document.createElement('span');
+      text.textContent = title;
+      const input = document.createElement('input');
+      input.maxLength = 12;
+      input.dataset.title = title;
+      input.value = map[title] || '';
+      row.append(text, input);
+      grid.append(row);
+    }
+    return [heading, grid];
+  }));
+  extra.value = Object.entries(map).filter(([k]) => !listed.has(k)).map(([k, v]) => `${k}=${v}`).join('\n');
+  showInherited();
+
+  editor.showModal();
+  editor.scrollTop = 0;
+}
+
+function saveEditor() {
+  const map = {};
+  for (const line of extra.value.split('\n')) {
+    const [k, v] = line.split(/[=＝]/).map(s => s.trim());
+    if (k && v) map[k] = v;
+  }
+  fields.querySelectorAll('input').forEach(input => {
+    const value = input.value.trim();
+    if (value) map[input.dataset.title] = value;
+  });
+  custom[editingId] = { name: schemeName.value.trim() || '未命名', base: schemeBase.value, map };
+  store(SCHEMES_KEY, custom);
+  useRegion(editingId);
+}
+
+regionSelect.addEventListener('change', () => useRegion(regionSelect.value));
+schemeBase.addEventListener('change', showInherited);
+editor.querySelector('form').addEventListener('submit', e => {
+  if (e.submitter.value === 'save') saveEditor();
+});
+document.getElementById('newScheme').addEventListener('click', () => {
+  const own = custom[region];
+  openEditor('c' + Date.now().toString(36), `${scheme(region).name}（自定义）`.slice(0, 30),
+    own ? own.base : region, own ? own.map : {});
+});
+document.getElementById('editScheme').addEventListener('click', () => {
+  const s = custom[region];
+  openEditor(region, s.name, s.base, s.map);
+});
+document.getElementById('delScheme').addEventListener('click', () => {
+  const s = custom[region];
+  if (!confirm(`确定删除称呼习惯“${s.name}”吗？`)) return;
+  delete custom[region];
+  store(SCHEMES_KEY, custom);
+  useRegion(s.base || 'south');
+});
+
 /* ========== 事件与初始化 ========== */
 function init() {
   people = {};
   fams = {};
   order = [];
   nextId = 1;
-  region = document.querySelector('input[name=region]:checked').value;
   const me = newPerson(document.querySelector('input[name=gender]:checked').value);
   meId = viewId = me.id;
   ['f', 'm', 's', 'd'].forEach(kind => addRelative(meId, kind));
@@ -931,13 +1215,15 @@ viewport.addEventListener('wheel', e => {
 }, { passive: false });
 
 document.getElementById('center').addEventListener('click', centerView);
-document.getElementById('reset').addEventListener('click', init);
+document.getElementById('reset').addEventListener('click', () => {
+  if (confirm('重置会清除已保存的亲属数据，确定吗？')) init();
+});
 document.querySelectorAll('input[name=gender]').forEach(radio =>
   radio.addEventListener('change', () => { setMyGender(radio.value); render(meId); }));
-document.querySelectorAll('input[name=region]').forEach(radio =>
-  radio.addEventListener('change', () => { region = radio.value; render(meId); }));
 
-init();
+loadSchemes();
+if (!restore()) init();
+refreshRegions();
 </script>
 </body>
 </html>
