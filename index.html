@@ -15,6 +15,12 @@
   #viewport { flex: 1; position: relative; overflow: hidden; cursor: grab; touch-action: none; }
   #viewport.dragging { cursor: grabbing; }
   #legend { position: absolute; left: 12px; bottom: 10px; max-width: min(640px, calc(100% - 24px)); padding: 6px 10px; font-size: 12px; line-height: 1.7; background: rgba(255,255,255,.92); border: 1px solid #ddd; border-radius: 6px; pointer-events: none; }
+  #bands { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; }
+  .band { position: absolute; left: 0; right: 0; display: flex; align-items: center; padding-left: 12px; font-size: 13px; color: #7a8794; border-top: 1px dashed #cfd8e0; user-select: none; }
+  .band.even { background: #fafbfc; }
+  .band.odd { background: #eef3f8; }
+  .band.own { background: #eef7e8; }
+  .band:last-child { border-bottom: 1px dashed #cfd8e0; }
   #stage { position: absolute; left: 0; top: 0; }
   #lines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
   #lines path { fill: none; stroke: #0f6fc0; stroke-width: 3; }
@@ -86,6 +92,7 @@
   <span id="queryMsg"></span>
 </div>
 <div id="viewport">
+  <div id="bands"></div>
   <div id="stage"><svg id="lines" width="1" height="1"></svg></div>
   <div id="legend"></div>
 </div>
@@ -1212,6 +1219,7 @@ function restore() {
 const viewport = document.getElementById('viewport');
 const stage = document.getElementById('stage');
 const svg = document.getElementById('lines');
+const bands = document.getElementById('bands');
 const relationInput = document.getElementById('relation');
 const resultInput = document.getElementById('result');
 const queryMsg = document.getElementById('queryMsg');
@@ -1221,6 +1229,25 @@ let menuEls = [], menuFor = null, hideTimer = null;
 
 function applyPan() {
   stage.style.transform = `translate(${Math.round(pan.x)}px, ${Math.round(pan.y)}px)`;
+  bands.style.transform = `translateY(${Math.round(pan.y)}px)`;   // 背景横向铺满，只随上下平移
+}
+
+const GENERATION_NAMES = { '-4': '高祖辈', '-3': '曾祖辈', '-2': '祖辈', '-1': '父辈', 0: '同辈', 1: '子辈', 2: '孙辈', 3: '曾孙辈', 4: '玄孙辈' };
+
+// 每一代一条背景带，分界线在相邻两代正中；辈分相对“我”
+function drawBands(levels, y) {
+  const first = y[levels[0]], last = y[levels[levels.length - 1]];
+  const edges = [first ? 0 : -45,   // 最上一代上方有连线时 first 大于 0
+    ...levels.slice(1).map((l, i) => (y[levels[i]] + NODE_H + y[l]) / 2),
+    last + NODE_H + 45];
+  bands.replaceChildren(...levels.map((l, i) => {
+    const el = document.createElement('div');
+    el.className = 'band ' + (l === 0 ? 'own' : l % 2 ? 'odd' : 'even');
+    el.textContent = GENERATION_NAMES[l] || (l < 0 ? `上${-l}辈` : `下${l}辈`);
+    el.style.top = `${edges[i]}px`;
+    el.style.height = `${edges[i + 1] - edges[i]}px`;
+    return el;
+  }));
 }
 
 // anchorId：重新布局后保持该节点在屏幕上的位置不变
@@ -1293,6 +1320,7 @@ function render(anchorId) {
     n.el.style.top = `${n.y}px`;
   }
 
+  drawBands(levels, y);
   svg.replaceChildren();
   for (const f of Object.values(fams)) {
     const by = bus[f.id];
